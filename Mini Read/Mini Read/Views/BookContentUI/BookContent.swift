@@ -20,8 +20,15 @@ struct BookContentView: View {
     /// 只为让本视图在设置变化时重新求值；取值仍走 `modelContext.appSettings()` 唯一入口。
     @Query private var settings: [AppSettings]
 
+    /// 这本书的稳定键（`bookExtrSubdir.path`）。
+    ///
+    /// 在 `init` 就抓成字符串：错误页上的「从书库移除」会先删模型再关闭阅读器，
+    /// 退场时再去读已删除对象的属性并不安全。
+    private let bookKey: String
+
     init(book: bookItem, modelContext: ModelContext) {
         self.book = book
+        self.bookKey = book.bookExtrSubdir.path
         _contentsViewModel = StateObject(
             wrappedValue: ContentsPanelViewModel(book: book, modelContext: modelContext)
         )
@@ -226,7 +233,7 @@ struct BookContentView: View {
                     failure: failure,
                     onRetry: { contentsViewModel.retryLoading() },
                     onRemove: { removeBookAndClose() },
-                    onClose: { dismiss() }
+                    onClose: { closeReader() }
                 )
                 .transition(.opacity)
             } else {
@@ -347,6 +354,12 @@ struct BookContentView: View {
             
         }
         .onAppear {
+            // 阅读器真的上屏了才算「正在读这本书」。
+            //
+            // 写在这里而不是各个入口：入口有三条（书卡片 / 书单行 / 搜索），
+            // 少写一条就会漏掉一条恢复路径；而所有入口最终都会走到这个视图。
+            // 进程若在此后被系统回收，冷启动就靠这个键把阅读器接回来。
+            ReaderSessionStore.markOpen(bookKey: bookKey)
             startReadingSessionIfNeeded()
             syncIdleTimerForScenePhase()
             scheduleTransitionSettle()
@@ -537,7 +550,7 @@ struct BookContentView: View {
         ReaderToolbarButton(
             systemImage: "xmark",
             action: {
-                dismiss()
+                closeReader()
             },
             isVisible: isShowBackArrow,
             isBold: false,
@@ -547,6 +560,19 @@ struct BookContentView: View {
         // 显式标签：SF Symbol `xmark` 本身没有语义，VoiceOver 只会念出
         // "X 标记"。另两个按钮早就带了标签，这里补齐才是一组。
         .accessibilityLabel("关闭阅读器")
+    }
+
+    /// 读者主动关闭阅读器。
+    ///
+    /// 先清「上次读到哪本」的会话标记，再交给系统 dismiss——下次启动
+    /// 回到书库，而不是又弹回正文。
+    ///
+    /// 刻意不挂在 `onDisappear`：那个回调分不清「读者关掉了」和「阅读器
+    /// 所在的子树被拆掉了」（尺寸类切换、场景重连、进程退出），后者会把
+    /// 冷启动恢复的唯一线索一起抹掉。见 `ReaderSessionStore`。
+    private func closeReader() {
+        ReaderSessionStore.clear(bookKey: bookKey)
+        dismiss()
     }
     
     
@@ -594,6 +620,8 @@ struct BookContentView: View {
     private func removeBookAndClose() {
         sessionStart = nil
         contentsViewModel.removeBookFromLibrary()
+        // 书已经删了，会话标记不能留：它指向一本查不到的书。
+        ReaderSessionStore.clearStale()
         dismiss()
     }
 

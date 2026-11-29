@@ -66,7 +66,7 @@ struct BookCardView: View {
     // 角标什么时候露脸，由**两个互不相干的因素**共同决定，所以拆成两层状态：
     //
     // 1. **数据**：这本书是不是在默认书单里（`isFavorite`）。
-    // 2. **场景**：现在是不是正在看这本书（`isShowFullscreen`）。
+    // 2. **场景**：现在是不是正在看这本书（`isOpenInReader`）。
     //
     // 第一层不能直接驱动可见性。旧写法 `if isFavorite { favoriteBadge }` 让两者绑死：
     // 菜单动作一执行，`isFavorite` 就在**同一帧**翻转，角标的缩放弹入于是和菜单收起
@@ -285,7 +285,7 @@ struct BookCardView: View {
         .onChange(of: isFavorite) { _, favorite in
             syncFavoriteBadge(to: favorite)
         }
-        // 开书/合书：角标让位与归位。`isShowFullscreen` 在点封面那一刻就翻 true、
+        // 开书/合书：角标让位与归位。`isShowFullscreen` 在点封面那一刻翻 true、
         // 在阅读器 dismiss 的那一刻翻回 false，正好是两段转场的起点。
         .onChange(of: isShowFullscreen) { _, isPresented in
             syncFavoriteBadgeForReader(isPresented: isPresented)

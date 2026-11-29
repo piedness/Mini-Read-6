@@ -44,6 +44,17 @@ struct TabsView: View {
     /// 导入结果提示（失败 / 已存在）。N8：导入链路不再静默失败。
     @State private var importNotice: ImportNotice?
 
+    /// 冷启动要恢复的阅读器。
+    ///
+    /// 只由「上次没关的阅读会话」驱动，入口（书卡片 / 书单 / 搜索）不会碰它：
+    /// 那些路径各自呈现自己的阅读器，若这里也跟着呈现，SwiftUI 会把根部的
+    /// 这次请求**延后**到子级 cover 关闭时补弹（实测），关书后会又弹一次。
+    @State private var restoredBook: bookItem?
+
+    /// 冷启动恢复只尝试一次。`.task` 在视图重建时会再跑，
+    /// 不能让它把读者刚关掉的阅读器又弹回来。
+    @State private var didAttemptReaderRestore = false
+
     /// 保留 `@Query` 只为「设置变了 → 外壳重算 tint」。
     /// 设置实例一律走 `appSettings()`：不能自己从 `settings[0]` 挑一行，
     /// 否则可能与阅读器读到的不是同一条记录（见 ModelContext.appSettings）。
@@ -72,6 +83,12 @@ struct TabsView: View {
             }
         }
         .tint(Color(hex: appSettings.appTintColorHex))
+        // 冷启动恢复：进程在后台被回收后，把上次没关的阅读器接回来。
+        // 没有 zoom 源（读者是从图标进来的），用系统标准的 cover 转场。
+        .fullScreenCover(item: $restoredBook) { book in
+            BookContentView(book: book, modelContext: modelContext)
+        }
+        .task { restoreReaderIfNeeded() }
         // 导入是「整个 App 的一件事」，不是某个 tab 的事：放在外壳上，
         // 两套骨架共用同一条链路、同一个结果提示，也就不用各存一份状态。
         .fileImporter(
@@ -105,6 +122,33 @@ struct TabsView: View {
                 dismissButton: .default(Text("好"))
             )
         }
+    }
+
+    // MARK: - 阅读会话恢复
+
+    /// 冷启动时把上次没关的阅读器恢复出来。
+    ///
+    /// 触发场景：读者正在看书 → App 退到后台 → 进程被系统回收（或阅读器
+    /// 自身异常终止）→ 再次打开 App。视图树是全新的，`@State` 全部回初值，
+    /// 唯一还留着的线索就是 `ReaderSessionStore` 落盘的书键。
+    ///
+    /// 只认「上次没有主动关闭」的会话：关闭阅读器时键已被清掉，
+    /// 所以正常退出后再启动仍然是书库，不会被强行拽回正文。
+    ///
+    /// 书找不到（被删 / 目录被清理）就丢弃陈旧键，避免每次启动都白查一遍。
+    private func restoreReaderIfNeeded() {
+        guard !didAttemptReaderRestore else { return }
+        didAttemptReaderRestore = true
+        guard let key = ReaderSessionStore.activeBookKey else { return }
+
+        // 书量是「一个人的书架」，全量取回再比对足够快；
+        // 不用 #Predicate 是因为 `URL.path` 这类计算属性进不了谓词。
+        let books = (try? modelContext.fetch(FetchDescriptor<bookItem>())) ?? []
+        guard let book = books.first(where: { $0.bookExtrSubdir.path == key }) else {
+            ReaderSessionStore.clearStale()
+            return
+        }
+        restoredBook = book
     }
 
     // MARK: - 导入

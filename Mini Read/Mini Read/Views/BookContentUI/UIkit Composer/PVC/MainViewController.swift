@@ -235,6 +235,24 @@ final class ViewController: UIViewController,
 
     private var isRegular: Bool
 
+    /// 当前 `pageVC` **实际**建立起来的书脊形态：true = 双页（`.mid`）。
+    ///
+    /// 它与 `isRegular` 是两件事：
+    /// - `isRegular` 是「我们现在想要的版式」，随 SwiftUI 的尺寸类即时变化；
+    /// - 这个值是「UIKit 已经把容器配置成什么样」，只在容器重建后的首次布局
+    ///   或书脊回调里改变。
+    ///
+    /// 两者在下面几种时刻可以**合法地不同**：尺寸类切换、容器刚重建还没布局、
+    /// App 退到后台又被唤醒。而 `setViewControllers` 的页数校验只看**容器**：
+    /// `.mid` 必须两张、`.min` 静态落页必须一张，传错就抛
+    /// `NSInvalidArgumentException` 把进程打死（不是可恢复错误）。
+    ///
+    /// 2026-11-29 真机崩溃（iPad mini A17 Pro / iOS 26.6）：
+    /// `handleFirstLayout` 的章节加载回调里 `showPages` 按 `isRegular` 传了两张，
+    /// 而刚重建、尚未布局的容器书脊还停在 `.min`，App 直接 SIGABRT。
+    /// 所以页数一律以这个值为准，不再问 `isRegular`。
+    private var appliedDoublePageSpread = false
+
     /// 当前 `pageVC` 实际使用的翻页样式。
     ///
     /// `UIPageViewController` 的 `transitionStyle` 是 init 参数，运行期改不了，
@@ -464,6 +482,14 @@ final class ViewController: UIViewController,
             return
         }
 
+        // 尺寸类变更时窗口尺寸可能暂时不可用（窗口收起/还原、切后台），
+        // 那次重建被记在账上。这里补做，并且必须赶在下面的尺寸重排之前：
+        // 重建容器会换掉书脊，晚一步就会按旧书脊落页。
+        if needsPageVCReconfiguration {
+            reconfigurePageControllerForCurrentSizeClass()
+            return
+        }
+
         // 旋转、iPad 分栏宽度变化以及窗口 resize 都可能不改变 horizontal
         // size class。分页尺寸必须以真实 bounds 为准，不能只在 size class
         // 切换时更新，否则 TextKit 仍按旧版心分页而 UIView 已经变宽/变高。
@@ -584,8 +610,24 @@ final class ViewController: UIViewController,
             }
             return
         }
+        reconfigurePageControllerForCurrentSizeClass()
+    }
+
+    /// 按当前 `isRegular` 重建容器，并把当前页重新铺上去。
+    ///
+    /// 两个入口共用：尺寸类即时变化（`updateHorizontalSizeClass`），以及
+    /// 「当时尺寸拿不到、欠下的一次重建」（`viewDidLayoutSubviews`）。
+    ///
+    /// 尺寸仍不可用时**只记账、不动容器**：`isRegular` 已经改了，若就这样
+    /// 返回，容器的书脊还是旧形态，下一次落页会按新形态传页数，直接撞上
+    /// UIKit 的数量校验（见 `appliedDoublePageSpread`）。
+    private func reconfigurePageControllerForCurrentSizeClass() {
         let size = effectivePageSize()
-        guard size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else {
+            needsPageVCReconfiguration = true
+            return
+        }
+        needsPageVCReconfiguration = false
         // 这里已经立刻按新尺寸重排了，排队中的尺寸合并任务作废。
         resizeWork?.cancel()
         resizeWork = nil
@@ -928,7 +970,9 @@ final class ViewController: UIViewController,
         // 真正摆上屏的页面数组下标（双页模式是 spread 左页）。落页后要写回
         // PageProgress——见下方 savePageProgress 处的说明。
         let shownIndex: Int
-        if isRegular {
+        // 分支必须跟着**容器**走，不能跟着 `isRegular`：容器还是 `.min` 时
+        // 按 regular 传两张会直接把进程打死（见 `appliedDoublePageSpread`）。
+        if appliedDoublePageSpread {
             let leftIndex = ChapterPageSequence.spreadLeftIndex(for: saved, pageCount: pages.count)
                 ?? min(saved, pages.count - 1)
             // 负索引兜底：`spreadLeftIndex` 对负数返回 nil，若这里只做上限
@@ -959,7 +1003,7 @@ final class ViewController: UIViewController,
             case .none:    jumpDirection = direction   // 不动画时方向不参与呈现
             }
             pageVC.setViewControllers(
-                pageControllers(front: pages[safeLeft], right: rightVC, animated: animatedJump),
+                pageControllers(front: pages[safeLeft], right: rightVC, animated: animatedJump, spread: true),
                 direction: jumpDirection,
                 animated: animatedJump,
                 completion: nil
@@ -1000,7 +1044,7 @@ final class ViewController: UIViewController,
 
             // 动画落页要带背面、瞬切只要正面，两条口径都收在 pageControllers 里。
             pageVC.setViewControllers(
-                pageControllers(front: pages[safeIndex], right: nil, animated: turnAnimated),
+                pageControllers(front: pages[safeIndex], right: nil, animated: turnAnimated, spread: false),
                 direction: turnDirection,
                 animated: turnAnimated,
                 completion: nil
@@ -1671,13 +1715,13 @@ final class ViewController: UIViewController,
     /// 右页不是真实页（单页章的合成空白页）或当前没有成对可见页时返回 nil——
     /// 这两种状态下不了「动画起止对相邻」的结论，调用方按瞬切处理。
     ///
-    /// 只对 iPad 双页成立：iPhone 单页书脊下 `viewControllers` 只有一个元素，
-    /// 这里按"左右成对"推导 spread 会得出错误结论，故先由 `isRegular` 拦下。
+    /// 只对双页容器成立：单页书脊下 `viewControllers` 只有一个元素（或一正一背），
+    /// 这里按"左右成对"推导 spread 会得出错误结论，故先由容器实际书脊拦下。
     private func currentVisibleSpread() -> (src: String, left: Int, pageCount: Int)? {
         // 不押 `viewControllers` 的数组顺序：iPad `.mid` 下它是左右两张纸，
         // 但 UIKit 没有承诺"第一个一定是左页"。按两页的数组下标取较小者作为
         // 左页，并要求它们确实相邻（同一个 spread），否则下不了动画结论。
-        guard isRegular,
+        guard appliedDoublePageSpread,
               let vcs = pageVC?.viewControllers, vcs.count == 2,
               let first = findLocation(of: vcs[0]),
               let second = findLocation(of: vcs[1]),
@@ -1964,8 +2008,12 @@ final class ViewController: UIViewController,
     /// 只有 iPhone 的卷曲走这条路：`.min` 书脊 + `isDoubleSided = true`。
     /// iPad 的 `.mid` 里 `viewControllers` 的两个元素是**左右两张不同的纸**，
     /// 语义完全不同，绝不能套用背面的那一套邻接规则。
+    ///
+    /// 判据用容器实际的书脊（`appliedDoublePageSpread`），不用 `isRegular`：
+    /// 尺寸类刚翻转、容器还没重建的那几帧里，按"想要的版式"推断会把双页
+    /// 容器当成单页来喂，页数与背面模型都会错。
     private var usesSheetBacks: Bool {
-        isCurlTurnStyle && !isRegular
+        isCurlTurnStyle && !appliedDoublePageSpread
     }
 
     /// 同步 `isDoubleSided`。
@@ -2006,12 +2054,17 @@ final class ViewController: UIViewController,
     /// 下一次静态落页又得回到 1 个——这两条是同一个状态机的两个面。
     ///
     /// iPad 的 `.mid` 两种情况都要求 2 个（左页 + 右页），与上面无关。
+    ///
+    /// - Parameter spread: **容器此刻**是不是双页书脊。一律传
+    ///   `appliedDoublePageSpread`，不要传 `isRegular`——后者是"想要什么"，
+    ///   前者才是 UIKit 已经建成的形态（见属性注释里的真机崩溃）。
     private func pageControllers(
         front: UIViewController,
         right: UIViewController?,
-        animated: Bool
+        animated: Bool,
+        spread: Bool
     ) -> [UIViewController] {
-        if isRegular { return [front, right ?? makeClearVC()] }
+        if spread { return [front, right ?? makeClearVC()] }
         // 动画转场才需要背面；瞬切时背面根本没机会上屏，多传一个只会崩。
         guard animated, isCurlTurnStyle else { return [front] }
         return [front, makeSheetBack(for: front)]
@@ -2067,6 +2120,11 @@ final class ViewController: UIViewController,
         let style = resolvedTurnStyle()
         appliedTurnStyle = style
 
+        // 新容器的书脊要等它自己的首次布局才会确立，此刻一定是 `.min`：
+        // 紧接着的占位页也只传一张（见 setPlaceholderPages）。
+        // 这里必须复位，否则上一个容器留下的双页状态会让占位页传错数量。
+        appliedDoublePageSpread = false
+
         pageVC = UIPageViewController(
             transitionStyle: style.transitionStyle,
             navigationOrientation: .horizontal,
@@ -2113,13 +2171,22 @@ final class ViewController: UIViewController,
 
     /// 首屏之前的占位页。
     ///
-    /// **只传一张**：这一刻容器还没有书脊（`.min` 是 pageCurl 的默认值），
+    /// **正常情况下只传一张**：这一刻容器还没有书脊（`.min` 是 pageCurl 的默认值），
     /// 静态落页在 `.min` 下只接受一个 VC——即使 `isDoubleSided` 已经是 true
     /// 也一样（背面只在**动画转场**里参与，见 `pageControllers` 的实测表）。
+    ///
+    /// 页数仍然交给 `pageControllers` 按容器实际书脊决定：万一某个系统版本
+    /// 在 `isDoubleSided = true` 时就同步回调了 `spineLocationFor`（书脊已经
+    /// 是 `.mid`），这里再硬编码一张就会撞上数量校验。多一道兜底不花成本。
     /// iPad 的 `.mid` 双页由 `spineLocationFor` 在书脊确立的回调里补齐右页。
     private func setPlaceholderPages() {
         pageVC.setViewControllers(
-            [makeClearVC()],
+            pageControllers(
+                front: makeClearVC(),
+                right: nil,
+                animated: false,
+                spread: appliedDoublePageSpread
+            ),
             direction: .forward,
             animated: false,
             completion: nil
@@ -2154,7 +2221,7 @@ final class ViewController: UIViewController,
         else { return }
 
         // 双页模式一次翻一个 spread（两页），与 showPages 的落页口径保持一致
-        let step = isRegular ? 2 : 1
+        let step = appliedDoublePageSpread ? 2 : 1
         let rawTarget = index + (forward ? step : -step)
         // 奇数页章节的末 spread 是偏移的（如 [3, 4]）：反向翻页必须回到
         // `[2, 3]`，否则会直接跨回 `[0, 1]`，跳过中间 spread。
@@ -2165,7 +2232,7 @@ final class ViewController: UIViewController,
         // 得到 0 → 归一成 0 → 再减得 -2，结果任何一次后退都直接跨章，
         // 中间的 spread 永远翻不到（音量键路径，手势翻页不走这里）。
         let target: Int
-        if isRegular, !forward {
+        if appliedDoublePageSpread, !forward {
             target = ChapterPageSequence.previousSpreadTarget(
                 from: index,
                 pageCount: pages.count
@@ -2246,7 +2313,7 @@ final class ViewController: UIViewController,
     /// （与 `showPages` / `spineLocationFor` 的恢复口径一致），iPhone 下就是
     /// 当前页本身。偏移末 spread（如 `[3, 4]`）保存的是左页 3。
     private func displayProgressIndex(for pageIndex: Int, pageCount: Int) -> Int {
-        guard isRegular else {
+        guard appliedDoublePageSpread else {
             return min(max(0, pageIndex), pageCount - 1)
         }
         return ChapterPageSequence.spreadLeftIndex(for: pageIndex, pageCount: pageCount)
@@ -2268,7 +2335,7 @@ final class ViewController: UIViewController,
         let direction: UIPageViewController.NavigationDirection = forward ? .forward : .reverse
         isTurningPage = true
 
-        if isRegular {
+        if appliedDoublePageSpread {
             let left = ChapterPageSequence.spreadLeftIndex(for: index, pageCount: pages.count)
                 ?? min(max(0, index), pages.count - 1)
             let rightVC = left + 1 < pages.count ? pages[left + 1] : makeClearVC()
@@ -2294,7 +2361,7 @@ final class ViewController: UIViewController,
             }
             if animatedTurn {
                 pageVC.setViewControllers(
-                    pageControllers(front: pages[left], right: rightVC, animated: true),
+                    pageControllers(front: pages[left], right: rightVC, animated: true, spread: true),
                     direction: turnDirection,
                     animated: true
                 ) { [weak self] _ in
@@ -2306,7 +2373,7 @@ final class ViewController: UIViewController,
                 // （animated:false 时 completion 的调用时机不由我们保证）。
                 isTurningPage = false
                 pageVC.setViewControllers(
-                    pageControllers(front: pages[left], right: rightVC, animated: false),
+                    pageControllers(front: pages[left], right: rightVC, animated: false, spread: true),
                     direction: turnDirection,
                     animated: false,
                     completion: nil
@@ -2316,7 +2383,7 @@ final class ViewController: UIViewController,
         } else {
             let safe = min(max(0, index), pages.count - 1)
             pageVC.setViewControllers(
-                pageControllers(front: pages[safe], right: nil, animated: true),
+                pageControllers(front: pages[safe], right: nil, animated: true, spread: false),
                 direction: direction,
                 animated: true
             ) { [weak self] _ in
@@ -2440,9 +2507,9 @@ final class ViewController: UIViewController,
         }
 
         // 双页模式章节末尾的空白右页：从左页推导下一章首张。
-        // **必须限定 regular**：iPhone 双面模式下 `viewControllers` 也可能是两个
+        // **必须限定双页容器**：iPhone 双面模式下 `viewControllers` 也可能是两个
         // 元素，但那是正反面，`vcs[1]` 是背面而不是空白右页。
-        if isRegular,
+        if appliedDoublePageSpread,
            let vcs = pvc.viewControllers, vcs.count == 2,
            vc === vcs[1],
            let (src, _) = findLocation(of: vcs[0]) {
@@ -2507,6 +2574,9 @@ final class ViewController: UIViewController,
     /// - Returns: 是否接管了这次落定（true = 调用方不必再处理）。
     @discardableResult
     private func recoverIfLandedOnSheetBack() -> Bool {
+        // 页张正反面只存在于单页书脊。双页容器里塞一张会撞上 `.mid` 的数量校验，
+        // 而那种容器本来就不该出现 `PageBackViewController`——先按形态拦掉。
+        guard usesSheetBacks else { return false }
         let visible = pageVC.viewControllers ?? []
         // 只有在**一张正面都没有**时才接管：`[背, 正]` 这种组合里可见页是正面，
         // 不该把它拽回上一个页张。
@@ -2553,16 +2623,23 @@ final class ViewController: UIViewController,
        // iPhone 的 `.min` 靠它进入正反面模型（见 `usesSheetBacks`）。
        pvc.isDoubleSided = isCurlTurnStyle
 
+       // 这一次回调要确立的书脊形态。先记账再落页：回调**内部**的
+       // `setViewControllers` 必须按即将生效的形态传页数（Apple 的示例
+       // 就是在 spineLocationFor 里把两张初始页交给容器）。
+       // 只有卷曲才有双页书脊：`.scroll` 下 UIKit 忽略 spine，仍按单页校验。
+       let spread = isRegular && isCurlTurnStyle
+       appliedDoublePageSpread = spread
+
        if !currentSrc.isEmpty, let pages = pageCache.get(currentSrc), !pages.isEmpty {
            let saved     = loadPageProgress(src: currentSrc)
            let leftIndex = ChapterPageSequence.spreadLeftIndex(for: saved, pageCount: pages.count)
                ?? min(saved, pages.count - 1)
            let safeLeft  = min(max(0, leftIndex), pages.count - 1)
 
-           if isRegular {
+           if spread {
                let rightVC = safeLeft + 1 < pages.count ? pages[safeLeft + 1] : makeClearVC()
                 pvc.setViewControllers(
-                    pageControllers(front: pages[safeLeft], right: rightVC, animated: false),
+                    pageControllers(front: pages[safeLeft], right: rightVC, animated: false, spread: true),
                     direction: .forward,
                     animated: false,
                     completion: nil
@@ -2571,7 +2648,7 @@ final class ViewController: UIViewController,
                 // 书脊回调里的落页是**静态**的：此刻背面还上不了屏，
                 // 传两张会被 `.min` 的数量校验直接拒掉（见 pageControllers）。
                 pvc.setViewControllers(
-                    pageControllers(front: pages[safeLeft], right: nil, animated: false),
+                    pageControllers(front: pages[safeLeft], right: nil, animated: false, spread: false),
                     direction: .forward,
                     animated: false,
                     completion: nil
@@ -2579,7 +2656,7 @@ final class ViewController: UIViewController,
             }
         } else {
             let existing = pvc.viewControllers ?? []
-            if isRegular {
+            if spread {
                 switch existing.count {
                 case 2...:
                     pvc.setViewControllers(
@@ -2610,7 +2687,7 @@ final class ViewController: UIViewController,
                     ?? existing.first
                     ?? makeClearVC()
                 pvc.setViewControllers(
-                    pageControllers(front: front, right: nil, animated: false),
+                    pageControllers(front: front, right: nil, animated: false, spread: false),
                     direction: .forward,
                     animated: false,
                     completion: nil
@@ -2630,7 +2707,7 @@ final class ViewController: UIViewController,
         // 旋转 / 尺寸变化后页面已被重新摆放，页级位置随之改变。
         reportVisibleLocation()
 
-        return isRegular ? .mid : .min
+        return spread ? .mid : .min
     }
 
     // MARK: - 文本选中与标注菜单
