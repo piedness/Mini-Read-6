@@ -14,7 +14,7 @@
 //
 
 import SwiftUI
-import UIKit
+internal import UIKit
 
 // MARK: - 墨色
 
@@ -359,7 +359,10 @@ extension UIColor {
     /// 十六进制解析，与 `Color(hex:)` 同一套规则（仅 6 / 8 位，8 位按 RRGGBBAA）。
     ///
     /// UIKit 侧的页面背景拿不到 SwiftUI 的 `Color`，因此需要一份等价的解析。
-    convenience init?(hex: String) {
+    ///
+    /// `nonisolated`：纯解析、不碰任何隔离状态，背景亮度计算需要在后台线程
+    /// 用它（见 `BackgroundContrast`）。
+    nonisolated convenience init?(hex: String) {
         var sanitized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized = sanitized.replacingOccurrences(of: "#", with: "")
 

@@ -17,7 +17,7 @@
 //    这是图片从「整章丢失」变为「正常渲染」的必要代价）。
 //
 
-import UIKit
+internal import UIKit
 
 // MARK: - 排版配置（自 MainViewController 迁入）
 
@@ -38,9 +38,19 @@ struct PaginationConfig: Sendable {
     let marginRight: CGFloat
     let marginTop: CGFloat
     let marginBottom: CGFloat
+    /// 正文段 / 引用的对齐方式。进摘要：换对齐会改变换行与页数，
+    /// 必须与排版结果一起失效重排。
+    let textAlignment: ReaderTextAlignment
     /// 正文墨色。由纸面推导而来，进入摘要后换背景会自动让分页缓存失效，
     /// 不会出现"纸面换了、字还是旧颜色"的残留。
     let textTone: ReadingTextTone
+    /// 系统字号缩放因子（`ReaderTypeScale.factor`）。
+    ///
+    /// **不进 `stableDigest`**：分页结果只由 `fontSize`（已缩放后的有效值）
+    /// 决定，两套不同的"基准 × 倍率"只要有效字号相同，版面就逐点相同，
+    /// 共用同一份缓存是正确的。它留着是为了让**页眉/页脚**与本次排版用
+    /// 同一个倍率（`TextVC` 的页码/标题字号），不会被后来的档位变化半途改掉。
+    let typeScale: CGFloat
 
     var usableSize: CGSize {
         CGSize(
@@ -54,6 +64,10 @@ struct PaginationConfig: Sendable {
     /// 视图必须用这组值建约束；若视图侧拿"当前设置"再算一次，而排版是用
     /// 加载开始时的配置快照，两者在设置变更的 0.35s 合并窗内会短暂不一致
     /// （正文被裁或贴边）。以配置里的快照为准，视图与分页永远同一口径。
+    ///
+    /// `fontSize` 是**已按系统字号缩放后**的有效字号（见 `ReaderTypeScale`）：
+    /// 边距裁剪的下限由它决定，极端大字号下必须按真实字号收缩版心，
+    /// 否则一页连一行都放不下。
     var margins: ReaderMargins {
         ReaderMargins(top: marginTop, bottom: marginBottom, left: marginLeft, right: marginRight)
     }
@@ -70,7 +84,7 @@ struct PaginationConfig: Sendable {
             "\(pageWidth)", "\(pageHeight)", "\(fontSize)", fontFamily,
             "\(lineSpacing)", "\(paragraphSpacing)", "\(firstLineIndent)",
             "\(letterSpacing)", "\(marginLeft)", "\(marginRight)",
-            "\(marginTop)", "\(marginBottom)", textTone.rawValue,
+            "\(marginTop)", "\(marginBottom)", textAlignment.rawValue, textTone.rawValue,
         ])
     }
 }
@@ -80,26 +94,39 @@ struct PaginationConfig: Sendable {
 extension ReaderMargins {
     /// 从持久化设置解析有效边距。纯计算本身在 `ReaderMargins.swift`
     /// （不依赖 AppSettings，可独立验证）。
-    static func resolved(_ settings: AppSettings, pageSize: CGSize) -> ReaderMargins {
+    ///
+    /// - Parameter fontSize: 实际参与排版的字号。必须显式给出：
+    ///   Dynamic Type 生效时要用**缩放后**的字号，否则极端系统字号下版心
+    ///   没有按真实字号收缩，TextKit 可能一行都排不进去。
+    static func resolved(
+        _ settings: AppSettings,
+        pageSize: CGSize,
+        fontSize: CGFloat
+    ) -> ReaderMargins {
         ReaderMargins(
             top:    CGFloat(settings.marginTop),
             bottom: CGFloat(settings.marginBottom),
             left:   CGFloat(settings.marginLeft),
             right:  CGFloat(settings.marginRight)
         )
-        .clamped(to: pageSize, fontSize: CGFloat(settings.fontSize))
+        .clamped(to: pageSize, fontSize: fontSize)
     }
 }
 
 extension PaginationConfig {
     /// 从持久化设置构造。放 extension 里是有意的：主声明中的自定义 init 会
     /// 抑制编译器合成的成员初始化器，而探针/预览需要按字段直接构造配置。
-    init(_ s: AppSettings, pageSize: CGSize) {
-        let margins = ReaderMargins.resolved(s, pageSize: pageSize)
+    ///
+    /// - Parameter typeScale: 系统字号档位的缩放因子（`ReaderTypeScale.factor`）。
+    ///   必填而不是带默认值：全部构造点都必须显式回答"这次排版用哪个系统字号"，
+    ///   漏一个就会出现「摘要按 A 算、排版按 B 排」——缓存持续不命中且没有报错。
+    init(_ s: AppSettings, pageSize: CGSize, typeScale: CGFloat) {
+        let fontSize = ReaderTypeScale.effectiveFontSize(base: s.fontSize, scale: typeScale)
+        let margins = ReaderMargins.resolved(s, pageSize: pageSize, fontSize: fontSize)
         self.init(
             pageWidth:        pageSize.width,
             pageHeight:       pageSize.height,
-            fontSize:         CGFloat(s.fontSize),
+            fontSize:         fontSize,
             fontFamily:       s.fontFamily,
             lineSpacing:      CGFloat(s.lineSpacing),
             paragraphSpacing: CGFloat(s.paragraphSpacing),
@@ -109,7 +136,9 @@ extension PaginationConfig {
             marginRight:      margins.right,
             marginTop:        margins.top,
             marginBottom:     margins.bottom,
-            textTone:         s.readingTextTone
+            textAlignment:    ReaderTextAlignment.resolve(s.textAlignment),
+            textTone:         s.readingTextTone,
+            typeScale:        typeScale
         )
     }
 }
@@ -129,8 +158,12 @@ enum ChapterTypography {
     /// v3 → v4 的额外理由：旧缓存里没有锚点表，读回来后 `chapter.xhtml#sec2`
     /// 会静默退回章首，正是本次要修的那个 bug 的残余。宁可让旧缓存失效一次，
     /// 也不要让"修好了但对老书无效"这种更难排查的状态存在。
+    /// v4 → v5：排版产物新增段落语义属性（标题/引用/列表/图片 + 图片 alt），
+    /// 无障碍层靠它给标题打 `.header`、给图片报替代描述。旧缓存没有这些属性，
+    /// 缓存命中路径读回来会"正文正常、标题不再是标题"，且无法从文本反推——
+    /// 因此同样宁可让旧缓存失效一次。
     /// 旧版本缓存项届时只是不可达的死文件，由系统缓存压力或「清除缓存」回收。
-    static let contentSchemaVersion = "chapter-blocks-v4"
+    static let contentSchemaVersion = "chapter-blocks-v5"
 
     /// 版权页页首的饰纹行。
     ///
@@ -138,6 +171,12 @@ enum ChapterTypography {
     /// 要先把它从已排版文本里剥掉再做版权页检测（见 MainViewController
     /// loadChapterAsync 的注释）——两处引用同一个常量，不会各自漂移。
     static let copyrightOrnamentLine = "·  ·  ·"
+
+    /// 列表项在正文里的项目符号前缀。
+    ///
+    /// 排版与搜索共用同一个常量：搜索要把"块内偏移"换算成"整章偏移"，
+    /// 前缀长度一旦与排版脱钩，命中就会指到前一个字上。
+    static let listItemPrefix = "•  "
 
     /// 段落实模型 → 整章富文本（共享 TextKit 链路：一个 NSTextStorage +
     /// 一组 NSTextContainer，每个 container 一页）。
@@ -179,10 +218,13 @@ enum ChapterTypography {
 
             switch block {
             case .heading(let level, let text):
+                var attributes = headingAttributes(level: level, base: bodyFont, config: config)
+                // 语义角色随富文本一起归档：缓存命中时无障碍层仍能认出标题。
+                attributes[.readerTextRole] = ReaderTextRole.heading(level: level).rawValue
                 result.append(
                     NSAttributedString(
                         string: text + "\n",
-                        attributes: headingAttributes(level: level, base: bodyFont, config: config)
+                        attributes: attributes
                     )
                 )
 
@@ -196,10 +238,12 @@ enum ChapterTypography {
                 )
 
             case .quote(let text):
+                var attributes = quoteAttributes(font: bodyFont, config: config)
+                attributes[.readerTextRole] = ReaderTextRole.quote.rawValue
                 result.append(
                     NSAttributedString(
                         string: text + "\n",
-                        attributes: quoteAttributes(font: bodyFont, config: config)
+                        attributes: attributes
                     )
                 )
 
@@ -214,12 +258,13 @@ enum ChapterTypography {
                 style.firstLineHeadIndent = -indent
                 result.append(
                     NSAttributedString(
-                        string: "•  " + text + "\n",
+                        string: listItemPrefix + text + "\n",
                         attributes: [
                             .font: bodyFont,
                             .paragraphStyle: style,
                             .kern: config.letterSpacing,
                             .foregroundColor: config.textTone.inkColor,
+                            .readerTextRole: ReaderTextRole.listItem.rawValue,
                         ]
                     )
                 )
@@ -232,6 +277,8 @@ enum ChapterTypography {
                     .font: bodyFont,
                     .paragraphStyle: style,
                     .foregroundColor: config.textTone.inkColor,
+                    // 图片在 VoiceOver 里应报成"图片 + alt"，而不是一个空段落。
+                    .readerTextRole: ReaderTextRole.image.rawValue,
                 ]
 
                 if let attachment = imageAttachment(src: src, alt: alt,
@@ -239,11 +286,23 @@ enum ChapterTypography {
                     // 段落样式必须盖在**附件字符自身**上：TextKit 取段首字符的
                     // 段落样式排版整段，只给后面的换行符加样式不会让附件居中。
                     let para = NSMutableAttributedString(attachment: attachment)
-                    para.addAttributes(styleAttrs, range: NSRange(location: 0, length: max(1, para.length)))
+                    let attachmentRange = NSRange(location: 0, length: max(1, para.length))
+                    para.addAttributes(styleAttrs, range: attachmentRange)
+                    // alt 只挂在附件字符上：它是这张图的替代描述，
+                    // 不是"整段图片块"的通用属性（占位文本路径自带描述）。
+                    let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedAlt.isEmpty {
+                        para.addAttribute(
+                            .readerImageDescription,
+                            value: trimmedAlt,
+                            range: NSRange(location: 0, length: 1)
+                        )
+                    }
                     para.append(NSAttributedString(string: "\n", attributes: styleAttrs))
                     result.append(para)
                 } else {
-                    // 图片文件读不到：留一个文字占位，读者至少知道这里缺了什么
+                    // 图片文件读不到：留一个文字占位，读者至少知道这里缺了什么。
+                    // 占位文本本身就带 alt，不再单独写描述属性。
                     let label = alt.isEmpty ? "［图片］" : "［图片：\(alt)］"
                     result.append(NSAttributedString(string: label + "\n", attributes: styleAttrs))
                 }
@@ -262,8 +321,52 @@ enum ChapterTypography {
         return TypographyResult(attributedString: result, blockOffsets: blockOffsets)
     }
 
-    // MARK: 目录锚点
+    // MARK: 搜索块
 
+    /// 把段落块映射成「原文 + 它在整章排版文本里的起点」，供正文搜索使用。
+    ///
+    /// 为什么由排版层来给：块文本来自 `ChapterHTMLParser`，而块在整章文本里的
+    /// 起点只有产出富文本的那趟循环知道（项目符号、图片附件、分隔线都会改变
+    /// 长度）。搜索若自己按块类型重算一遍偏移，迟早与真实排版漂移。
+    ///
+    /// 不参与搜索的块：
+    /// - 图片：渲染成附件（或一句占位），alt 不是正文，搜出来跳到图上也没有意义；
+    /// - 分隔线：`·  ·  ·` 是排版饰纹，不是作者写的内容。
+    ///
+    /// 列表项要跳过项目符号前缀：块文本是符号**之后**的内容。
+    static func searchableBlocks(
+        blocks: [ChapterBlock],
+        blockOffsets: [Int]
+    ) -> [SearchBlockText] {
+        guard blocks.count == blockOffsets.count else { return [] }
+
+        var result: [SearchBlockText] = []
+        result.reserveCapacity(blocks.count)
+
+        for (index, block) in blocks.enumerated() {
+            let start = blockOffsets[index]
+            switch block {
+            case .heading(_, let text), .paragraph(let text), .quote(let text):
+                guard !text.isEmpty else { continue }
+                result.append(SearchBlockText(text: text, renderedOffset: start))
+
+            case .listItem(let text):
+                guard !text.isEmpty else { continue }
+                result.append(
+                    SearchBlockText(
+                        text: text,
+                        renderedOffset: start + listItemPrefix.utf16.count
+                    )
+                )
+
+            case .image, .separator:
+                continue
+            }
+        }
+        return result
+    }
+
+    // MARK: 目录锚点
     /// 把「元素 → 块下标」翻译成「元素 id → 字符偏移」。
     ///
     /// 块下标越界（锚点元素在章末、且一个块都没产出）时夹到文本末尾：
@@ -380,7 +483,7 @@ enum ChapterTypography {
 
     // MARK: 样式
 
-    /// 正文段：两端对齐 + 段后距 + 可选首行缩进两字。
+    /// 正文段：用户选择的对齐方式 + 段后距 + 可选首行缩进两字。
     private static func bodyAttributes(
         indentFirstLine: Bool,
         font: UIFont,
@@ -390,7 +493,7 @@ enum ChapterTypography {
         style.lineSpacing         = config.lineSpacing
         style.paragraphSpacing    = config.paragraphSpacing
         style.firstLineHeadIndent = indentFirstLine ? config.fontSize * 2 : 0
-        style.alignment           = .justified
+        style.alignment           = config.textAlignment.nsTextAlignment
         return [
             .font: font,
             .paragraphStyle: style,
@@ -434,7 +537,7 @@ enum ChapterTypography {
         ]
     }
 
-    /// 引用：左右各缩进一字半，保持两端对齐。
+    /// 引用：左右各缩进一字半，跟随正文的对齐方式。
     private static func quoteAttributes(
         font: UIFont,
         config: PaginationConfig
@@ -444,7 +547,7 @@ enum ChapterTypography {
         style.paragraphSpacing = config.paragraphSpacing
         style.headIndent       = config.fontSize * 1.5
         style.tailIndent       = -config.fontSize * 1.5
-        style.alignment        = .justified
+        style.alignment        = config.textAlignment.nsTextAlignment
         return [
             .font: font,
             .paragraphStyle: style,

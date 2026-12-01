@@ -10,6 +10,24 @@ import SwiftData
 // 阅读辅助
 struct ReadingAssistView: View {
     @Bindable var settings: AppSettings
+    @Environment(\.modelContext) private var modelContext
+
+    // MARK: - 启动恢复
+
+    /// 「启动时回到上次阅读」开关。
+    ///
+    /// 单独写 Binding 而不是直接绑定属性：这一项只在**下一个进程**里被读取
+    /// （冷启动恢复），而读者改完很可能立刻上滑杀掉 App——不能等 SwiftData
+    /// 的自动保存，那一次保存可能永远不来。
+    private var restoreOnLaunchBinding: Binding<Bool> {
+        Binding(
+            get: { settings.restoreReaderOnLaunch },
+            set: { newValue in
+                settings.restoreReaderOnLaunch = newValue
+                try? modelContext.save()
+            }
+        )
+    }
 
     // MARK: - 页码
 
@@ -94,6 +112,19 @@ struct ReadingAssistView: View {
                 Toggle("阅读时保持屏幕常亮", isOn: $settings.keepScreenOn)
             } header: {
                 Text("沉浸模式")
+            }
+
+            // 启动恢复
+            //
+            // 这是稳定设置区（此前在「性能优化 → 实验性功能」）。它只管
+            // 「进程被系统回收后再打开 App」这一条路径：记键照常发生，开关只决定
+            // 要不要恢复，关掉后仍保留阅读进度（那是 lastReadSrc + PageProgress 的事）。
+            Section {
+                Toggle("启动时回到上次阅读", isOn: restoreOnLaunchBinding)
+            } header: {
+                Text("启动恢复")
+            } footer: {
+                Text("重新打开 App 时，直接回到上次正在读的那本书。关闭后每次启动都停在书库，阅读进度仍会保留。")
             }
         }
         .modifier(CustomListModifier(title: "辅助功能"))

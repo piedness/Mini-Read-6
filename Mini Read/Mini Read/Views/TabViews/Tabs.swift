@@ -83,6 +83,11 @@ struct TabsView: View {
             }
         }
         .tint(Color(hex: appSettings.appTintColorHex))
+        // 封面画质随设置即时生效：套用配置文件 / 恢复默认也会从这里过一遍，
+        // 不只依赖「存储管理」页里的 onChange。
+        .onChange(of: appSettings.imageCacheQuality) { _, newValue in
+            CoverThumbnail.applyImageCacheQuality(newValue)
+        }
         // 冷启动恢复：进程在后台被回收后，把上次没关的阅读器接回来。
         // 没有 zoom 源（读者是从图标进来的），用系统标准的 cover 转场。
         .fullScreenCover(item: $restoredBook) { book in
@@ -135,19 +140,45 @@ struct TabsView: View {
     /// 只认「上次没有主动关闭」的会话：关闭阅读器时键已被清掉，
     /// 所以正常退出后再启动仍然是书库，不会被强行拽回正文。
     ///
+    /// 读者可以在「阅读体验 → 辅助功能 → 启动恢复 → 启动时回到上次阅读」里关掉
+    /// 这条行为（`AppSettings.restoreReaderOnLaunch`，默认关闭）；关掉后键照常写入，
+    /// 但启动时不再恢复，并顺手丢弃——见下方实现。
+    ///
     /// 书找不到（被删 / 目录被清理）就丢弃陈旧键，避免每次启动都白查一遍。
     private func restoreReaderIfNeeded() {
         guard !didAttemptReaderRestore else { return }
         didAttemptReaderRestore = true
-        guard let key = ReaderSessionStore.activeBookKey else { return }
+        guard let key = ReaderSessionStore.activeBookKey else {
+            #if DEBUG
+            print("[ReaderRestore] 跳过：无活跃会话键（上次退出时不在阅读器里，或已被主动关闭）。")
+            #endif
+            return
+        }
+
+        // 「启动时回到上次阅读」关掉就到此为止，线索顺手丢弃。
+        // 丢弃不影响进度（那是 `PageProgress` 的事），但能避免读者某天重新
+        // 打开开关时，被弹回一本很久以前读的书。
+        guard appSettings.restoreReaderOnLaunch else {
+            #if DEBUG
+            print("[ReaderRestore] 未恢复：`restoreReaderOnLaunch` 关闭，已丢弃陈旧会话键。")
+            #endif
+            ReaderSessionStore.clearStale()
+            return
+        }
 
         // 书量是「一个人的书架」，全量取回再比对足够快；
         // 不用 #Predicate 是因为 `URL.path` 这类计算属性进不了谓词。
         let books = (try? modelContext.fetch(FetchDescriptor<bookItem>())) ?? []
         guard let book = books.first(where: { $0.bookExtrSubdir.path == key }) else {
+            #if DEBUG
+            print("[ReaderRestore] 未恢复：会话键找不到对应书籍（已删/目录被清理），已丢弃陈旧键。")
+            #endif
             ReaderSessionStore.clearStale()
             return
         }
+        #if DEBUG
+        print("[ReaderRestore] 命中：恢复阅读器《\(book.bookTitle)》。")
+        #endif
         restoredBook = book
     }
 
@@ -191,9 +222,12 @@ struct TabsView: View {
             case .failure(let error):
                 await MainActor.run {
                     // 导入是耗时操作（解压 + 解析），失败必须有个明确交代。
+                    // 标题按失败类别走（格式不支持 / 体积超限 / 疑似恶意 / DRM /
+                    // 编码错误），用户先分清「是我的文件不对」还是「设备有问题」，
+                    // 再看正文里的具体原因。
                     triggerNotificationHaptic(.error)
                     importNotice = ImportNotice(
-                        title: "导入失败",
+                        title: error.noticeTitle,
                         message: error.errorDescription ?? error.localizedDescription
                     )
                 }

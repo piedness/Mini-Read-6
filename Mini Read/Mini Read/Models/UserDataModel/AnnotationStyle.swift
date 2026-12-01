@@ -11,7 +11,7 @@
 //
 
 import SwiftUI
-import UIKit
+internal import UIKit
 
 // MARK: - 样式
 

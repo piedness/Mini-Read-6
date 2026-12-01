@@ -131,7 +131,8 @@ struct RecentCardView: View {
                     .font(.subheadline)
                     .fontDesign(.serif)
                     .fontWeight(.bold)
-                    .foregroundStyle(.white)
+                    // 语义色：玻璃表面在浅色外观下是浅色，白图标会直接消失。
+                    .foregroundStyle(.primary)
                     .padding(12)
                     .glassSurface(.regular, in: .rect(cornerRadius: 20))
             }

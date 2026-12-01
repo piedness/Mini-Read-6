@@ -37,7 +37,7 @@
 //  - 活跃状态下，音量键不再调音量；关掉开关即恢复（保活、滑块、会话一起撤）。
 //
 
-import UIKit
+internal import UIKit
 import MediaPlayer
 import AVFoundation
 

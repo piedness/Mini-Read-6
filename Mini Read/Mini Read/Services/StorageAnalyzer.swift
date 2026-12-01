@@ -223,7 +223,10 @@ enum StorageAnalyzer {
     // MARK: 体积计算
 
     /// 单个文件的磁盘占用。目录、符号链接、已删除的文件一律返回 0。
-    static func allocatedSize(of url: URL) -> Int64 {
+    ///
+    /// `nonisolated`：启动自动清理要在后台量缓存目录，而本函数只碰 FileManager，
+    /// 没有任何主线程状态。调用方在主线程也照常可用。
+    nonisolated static func allocatedSize(of url: URL) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey])
         guard values?.isRegularFile == true else { return 0 }
         return Int64(values?.totalFileAllocatedSize ?? 0)
@@ -234,7 +237,7 @@ enum StorageAnalyzer {
     /// - Parameter skippingHiddenFiles: 默认跳过隐藏文件，与分类统计的口径一致。
     ///   但**清理相关**的统计必须传 `false`：删除是整目录删除，隐藏文件也会被带走，
     ///   跳过它们会让"还剩多少"偏小，极端情况下小到 0——那会把清除入口永久锁死。
-    static func directorySize(_ url: URL, skippingHiddenFiles: Bool = true) -> Int64 {
+    nonisolated static func directorySize(_ url: URL, skippingHiddenFiles: Bool = true) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
         guard values?.isDirectory == true else { return allocatedSize(of: url) }
 

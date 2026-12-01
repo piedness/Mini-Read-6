@@ -427,30 +427,14 @@ struct ReadingStatsView: View {
     }
 
     private func reload() async {
+        // 模型 → 值类型快照的口径只有 `ReadingStatsInput` 那一个初始化器：
+        // 首页、个人页、本页三处传的是同一批字段，数字才不会互相打架。
         let input = ReadingStatsInput(
-            now: Date(),
-            calendar: .current,
             range: range,
-            sessions: sessions.map {
-                ReadingStatsSession(
-                    bookKey: $0.bookKey,
-                    start: $0.startedAt,
-                    end: $0.endedAt,
-                    seconds: $0.durationSeconds
-                )
-            },
-            books: books.map {
-                ReadingStatsBook(
-                    key: $0.bookExtrSubdir.lastPathComponent,
-                    title: $0.bookTitle,
-                    author: $0.bookAuthor,
-                    coverURL: $0.coverImageURLs.first,
-                    progress: $0.readingProgress
-                )
-            },
-            chapterReadDates: progressRecords.compactMap { $0.isRead ? $0.readAt : nil },
-            bookmarkDates: bookmarks.map(\.createdAt),
-            lastOpenedDates: books.compactMap(\.lastOpenedAt)
+            sessions: sessions,
+            books: books,
+            progressRecords: progressRecords,
+            bookmarks: bookmarks
         )
 
         let requestedRange = range

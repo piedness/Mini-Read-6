@@ -8,7 +8,7 @@
 //
 
 import SwiftUI
-import UIKit
+internal import UIKit
 import ImageIO
 
 // MARK: - 缩略图缓存
@@ -22,9 +22,49 @@ enum CoverThumbnail {
         // 只靠 countLimit 不够：书单拼图与迷你封面只有几 KB，书架封面却是
         // 600×900 起步的位图（单张约 2.7MB）。两种量级混在同一个缓存里，
         // 300 条的上限等于没有上限——必须先撞到字节预算才开始回收。
-        cache.totalCostLimit = 96 * 1024 * 1024
+        // 具体预算由画质档位决定（见 `applyImageCacheQuality`）。
+        cache.totalCostLimit = ImageCacheQuality.standard.costLimitBytes
         return cache
     }()
+
+    // MARK: 画质档位
+
+    /// 当前封面画质。读写都在锁内：`CoverThumbnail` 的加载在后台任务，
+    /// 而设置页在主线程序改档，静态变量裸读会构成数据竞争。
+    private nonisolated(unsafe) static var quality: ImageCacheQuality = .standard
+    private nonisolated static let qualityLock = NSLock()
+
+    private nonisolated static var currentQuality: ImageCacheQuality {
+        qualityLock.lock()
+        defer { qualityLock.unlock() }
+        return quality
+    }
+
+    /// 进 `loadKey`：换档后已显示的封面必须重新加载，否则屏幕上会留着
+    /// 旧倍率解码出的图，直到列表复用才刷新。
+    nonisolated static var qualityToken: String { currentQuality.rawValue }
+
+    /// 解码倍率（缓存 key 已包含在上层传入的 maxPixel 里）。
+    nonisolated static var qualityPixelScale: CGFloat { currentQuality.pixelScale }
+
+    /// App 启动与设置页改档时调用。返回是否真的发生了变化。
+    ///
+    /// 换档时整块清空：旧图是按旧倍率解码的，留在缓存里只会让
+    /// `totalCostLimit` 的语义失真（预算变了、条目还是旧成本）。
+    @discardableResult
+    nonisolated static func applyImageCacheQuality(_ raw: String) -> Bool {
+        let next = ImageCacheQuality.resolve(raw)
+
+        qualityLock.lock()
+        let changed = quality != next
+        quality = next
+        qualityLock.unlock()
+
+        guard changed else { return false }
+        cache.removeAllObjects()
+        cache.totalCostLimit = next.costLimitBytes
+        return true
+    }
 
     /// 封面开本比例的文件头缓存。
     ///
@@ -169,6 +209,42 @@ enum CoverThumbnail {
     }
 }
 
+// MARK: - 转场源
+
+/// 一次 zoom 转场的「起点身份」（`matchedTransitionSource` 的 id + namespace）。
+///
+/// 单独抽一个结构、而不是让 `CoverThumbnailView` 直接收一个 id：
+/// 缩略图是通用层，不该认识 SwiftData 的 `PersistentIdentifier`。
+///
+/// id 存成 `AnyHashable`。约定只有一条：**要和
+/// `navigationTransition(.zoom(sourceID:in:))` 那一侧用同一个值，并且两侧都
+/// 包成 `AnyHashable`**——SwiftUI 按 `AnyHashable` 匹配 source 与 destination，
+/// 两侧包法一致，相等性与哈希都不会变。
+struct CoverTransitionSource {
+    let id: AnyHashable
+    let namespace: Namespace.ID
+
+    init<ID: Hashable>(id: ID, namespace: Namespace.ID) {
+        self.id = AnyHashable(id)
+        self.namespace = namespace
+    }
+}
+
+private extension View {
+    /// 有源就挂 `matchedTransitionSource`，没有就原样返回。
+    ///
+    /// `matchedTransitionSource` 的 id 是泛型 `some Hashable`，可选值不能直接传；
+    /// 包一层，调用点（`artwork(_:)`）就不必写 if/else 两遍布局。
+    @ViewBuilder
+    func zoomTransitionSource(_ source: CoverTransitionSource?) -> some View {
+        if let source {
+            matchedTransitionSource(id: source.id, in: source.namespace)
+        } else {
+            self
+        }
+    }
+}
+
 // MARK: - 单格封面
 
 /// 一格封面：按格子宽高比预裁，加载期间显示占位底色。
@@ -178,8 +254,17 @@ struct CoverThumbnailView: View {
     let size: CGSize
     var cornerRadius: CGFloat = 0
 
+    /// 这格封面充当 zoom 转场起点时的身份。默认 nil，只有书单详情页的书籍行会传。
+    var zoomSource: CoverTransitionSource? = nil
+
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
+
+    /// 画面四周的内边距：书单拼图靠它让相邻两格之间留一道缝。
+    private static let artworkInset: CGFloat = 2
+
+    /// 画面自身的圆角，**不随外层 `cornerRadius` 变化**。
+    private static let artworkCornerRadius: CGFloat = 6
 
     private var aspect: CGFloat {
         guard size.width > 0, size.height > 0 else { return 2.0 / 3.0 }
@@ -187,13 +272,15 @@ struct CoverThumbnailView: View {
     }
 
     /// 按 2:3 封面填满格子的最长边反推像素预算；只取 max(w,h) 会少算 1.5 倍。
+    /// 再乘画质档位（标准档 = 1.0，与 P1-1 之前的行为一致）。
     private var pixelBudget: CGFloat {
-        max(size.height, size.width / (2.0 / 3.0)) * displayScale
+        max(size.height, size.width / (2.0 / 3.0)) * displayScale * CoverThumbnail.qualityPixelScale
     }
 
-    /// 尺寸档位变化（横竖屏、分屏、iPad）时必须重新加载，否则旧图会被拉伸发糊。
+    /// 尺寸档位变化（横竖屏、分屏、iPad）或画质换档时必须重新加载，
+    /// 否则旧图会被拉伸发糊 / 停在旧倍率。
     private var loadKey: String {
-        "\(url?.path ?? "nil")#\(Int(pixelBudget.rounded()))#\(Int((aspect * 100).rounded()))"
+        "\(url?.path ?? "nil")#\(Int(pixelBudget.rounded()))#\(Int((aspect * 100).rounded()))#\(CoverThumbnail.qualityToken)"
     }
 
     /// `@State` 尚未回填时仍可直接读内存缓存。正常列表复用会少闪一次占位；
@@ -207,12 +294,11 @@ struct CoverThumbnailView: View {
     var body: some View {
         ZStack {
             if let visibleImage {
-                Image(uiImage: visibleImage)
-                    .resizable()
-                    .scaledToFill()
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .padding(2)
+                artwork(Image(uiImage: visibleImage))
             } else if url == nil {
+                // 没有封面文件：一枚静态图标。它既没有内边距、也没有可见底色，
+                // 「画面」就是这枚图标自己——给它挂转场源等于从 14pt 的字形
+                // 放大成一整页，不如让系统走默认呈现。
                 Image(systemName: "book.closed")
                     .font(.system(size: min(size.width, size.height) * 0.28, weight: .light))
                     .foregroundStyle(.tertiary)
@@ -222,6 +308,24 @@ struct CoverThumbnailView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: loadKey) { await loadImage() }
         .accessibilityHidden(true)
+    }
+
+    /// 封面画面层，也就是用户眼里的「这张封面」。
+    ///
+    /// `matchedTransitionSource` 挂在这一层、`.padding` 之内，**不挂在整格上**：
+    /// 转场源矩形必须等于看得见的那块图。整格（50×75）比画面（46×71）四周各
+    /// 多 2pt，50pt 宽的封面等于差 8%——zoom 一开场就按大了一圈的矩形摆位，
+    /// 余下整段动画都在把这 2pt 找回来，观感正是「封面在动，但一直错位」。
+    /// `BookCard` 把源挂在 `sizedCover(_:)` 上也是同一个道理。
+    private func artwork(_ image: Image) -> some View {
+        image
+            .resizable()
+            .scaledToFill()
+            .clipShape(RoundedRectangle(cornerRadius: Self.artworkCornerRadius, style: .continuous))
+            // 先裁圆角再挂源：系统会拿这个圆角去和目标页做形变，
+            // 挂在裁切之前就只能按矩形展开。
+            .zoomTransitionSource(zoomSource)
+            .padding(Self.artworkInset)
     }
 
     private func loadImage() async {

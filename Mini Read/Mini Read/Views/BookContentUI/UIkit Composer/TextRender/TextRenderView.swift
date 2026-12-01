@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 
 // MARK: - 标注的无障碍元素
 
@@ -24,7 +24,7 @@ private final class AnnotationAccessibilityElement: UIAccessibilityElement {
 ///
 /// 不持有任何手势识别器，不参与触摸事件处理。
 /// 选中状态与标注状态都由外部写入共享对象，本视图通过弱观察者表自动重绘。
-final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObserver, UIGestureRecognizerDelegate {
+final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObserver, SearchHighlightObserver, UIGestureRecognizerDelegate {
 
     // MARK: - Properties
 
@@ -90,6 +90,9 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
         // 否则跨页选中/跨页标注只有最后建出来的那一页会刷新。
         selectionState.addObserver(self)
         annotationState.addObserver(self)
+        // 搜索命中高亮是章内共享状态：翻页到同一段文字的另一页时，
+        // 高亮也要跟着出现，而不是只有被 jump 命中时的那一页有。
+        chapterLayout.searchHighlight.addObserver(self)
 
         // 点按挂在**正文视图自身**上，而不是阅读器容器上：
         // 它在触摸链里比 UIPageViewController 的页面手势更深，
@@ -135,7 +138,13 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
             drawSelection(selRange, in: ctx)
         }
 
-        // 4. 字形
+        // 4. 搜索命中的临时高亮（在字形之下、标注之上：它是"读者刚跳到这儿"
+        //    的位置提示，不该盖住他已有的高亮语义，但要压过纸面）。
+        if let searchRange = chapterLayout.searchHighlight.range {
+            drawSearchHighlight(searchRange, in: ctx)
+        }
+
+        // 5. 字形
         layoutManager.drawGlyphs(forGlyphRange: glyphRange, at: .zero)
     }
 
@@ -221,6 +230,35 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
         chapterLayout.lineRects(forCharacterRange: range, pageIndex: pageIndex)
     }
 
+    /// 搜索命中的临时高亮：暖黄底 + 细描边。
+    ///
+    /// 只画不存：范围来自 `ChapterLayout.searchHighlight`，退出面板/换关键词时
+    /// 由外层清空。与 `ReaderAnnotation` 完全无关。
+    private func drawSearchHighlight(_ range: NSRange, in context: CGContext) {
+        let rects = lineRects(for: range)
+        guard !rects.isEmpty else { return }
+
+        let path = CGMutablePath()
+        for rect in rects {
+            // 横向外扩 2pt、纵向 1pt：中文正文行框贴字太紧，不外扩会像一道
+            // 窄条压在笔画上；外扩过量又会盖住相邻行的空隙。
+            path.addRoundedRect(
+                in: rect.insetBy(dx: -2, dy: -1),
+                cornerWidth: 3,
+                cornerHeight: 3
+            )
+        }
+
+        context.setFillColor(UIColor.systemYellow.withAlphaComponent(0.28).cgColor)
+        context.addPath(path)
+        context.fillPath()
+
+        context.setStrokeColor(UIColor.systemOrange.withAlphaComponent(0.7).cgColor)
+        context.setLineWidth(1)
+        context.addPath(path)
+        context.strokePath()
+    }
+
     // MARK: - State Observer
 
     func selectionStateDidChange() {
@@ -228,8 +266,13 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
     }
 
     func annotationStateDidChange() {
-        // VoiceOver 元素每次都由投影重建（见 accessibilityElements），
-        // 这里只需要重绘。
+        // VoiceOver 元素由投影重建（段落焦点框要重新避让标注区域），
+        // 这里只需作废缓存并重绘。
+        cachedAccessibilityElements = nil
+        setNeedsDisplay()
+    }
+
+    func searchHighlightDidChange() {
         setNeedsDisplay()
     }
 
@@ -320,48 +363,144 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
 
     // MARK: - Accessibility
 
-    /// 自绘的高亮对 VoiceOver 是不可见的。为每一处标注生成一个可聚焦元素，
-    /// 让读屏用户也能发现、朗读并编辑它们。
+    /// 本页的无障碍元素缓存。
+    ///
+    /// VoiceOver 会在一次朗读里反复问 `accessibilityElements`，而构建元素要
+    /// 走一遍段落切分 + 逐行取几何；每问一次重建一次，长章节翻页会明显卡顿。
+    /// 正文与排版在本视图生命周期内不变，唯一会变的是标注投影
+    /// （见 `annotationStateDidChange`）。
+    private var cachedAccessibilityElements: [UIAccessibilityElement]?
+
+    /// 正文的 VoiceOver 元素：逐段 + 图片 + 标注，按纸面顺序排列。
+    ///
+    /// 为什么是段落而不是整页一个元素：一整章塞进一个 `accessibilityLabel`，
+    /// 读屏用户只能"从头听到尾或跳过整页"，没法按段回看、也没法把焦点停在
+    /// 某一行上。按段落切分后，左右滑动就是逐段推进，与阅读本身的粒度一致。
     override var accessibilityElements: [Any]? {
         get {
-            guard let pageRange = chapterLayout.characterRange(forPage: pageIndex) else { return nil }
-            let items = annotationState.items(intersecting: pageRange)
-            guard !items.isEmpty else { return nil }
-
-            return items.compactMap { item -> UIAccessibilityElement? in
-                let rects = lineRects(for: item.range)
-                guard let first = rects.first else { return nil }
-                let union = rects.dropFirst().reduce(first) { $0.union($1) }
-
-                let element = AnnotationAccessibilityElement(accessibilityContainer: self)
-                element.onActivate = { [weak self] in
-                    self?.onAnnotationTap?(item.id)
-                }
-                element.accessibilityFrameInContainerSpace = union
-                element.accessibilityLabel = item.hasNote
-                    ? "笔记：\(item.quote)"
-                    : "\(item.style.displayName)：\(item.quote)"
-                element.accessibilityValue = item.hasNote ? item.note : ""
-                element.accessibilityHint = "双击打开操作菜单，或用自定义动作编辑"
-                element.accessibilityTraits = .button
-
-                var actions: [UIAccessibilityCustomAction] = []
-                actions.append(UIAccessibilityCustomAction(name: "打开菜单", image: nil) { [weak self] _ in
-                    self?.onAnnotationTap?(item.id)
-                    return true
-                })
-                actions.append(UIAccessibilityCustomAction(name: "编辑标注", image: nil) { [weak self] _ in
-                    self?.onAnnotationEdit?(item.id)
-                    return true
-                })
-                actions.append(UIAccessibilityCustomAction(name: "复制原文", image: nil) { _ in
-                    UIPasteboard.general.string = item.quote
-                    return true
-                })
-                element.accessibilityCustomActions = actions
-                return element
-            }
+            if let cachedAccessibilityElements { return cachedAccessibilityElements }
+            let built = buildAccessibilityElements()
+            cachedAccessibilityElements = built
+            return built
         }
         set { /* 由投影重建，不接受外部赋值 */ }
+    }
+
+    private func buildAccessibilityElements() -> [UIAccessibilityElement] {
+        guard let pageRange = chapterLayout.characterRange(forPage: pageIndex) else { return [] }
+
+        let annotations = annotationState.items(intersecting: pageRange)
+        // 用**逐行**矩形当障碍，而不是整段的外接矩形：跨行标注的外接矩形会把
+        // 短行右侧的空白也框进去，从别的行里多挖掉一块。
+        let annotationRects = annotations.flatMap { lineRects(for: $0.range) }
+
+        let paragraphs = ReaderAccessibilityText.paragraphs(
+            storage: chapterLayout.textStorage,
+            pageRange: pageRange,
+            // 段落焦点框从标注区域退开：标注元素自己保留完整框，
+            // 触摸探索才不会"想点笔记却读了一遍正文"。
+            excludeRects: annotationRects,
+            rectsForRange: { [weak self] range in
+                self?.accessibilityRects(for: range) ?? []
+            }
+        )
+
+        var elements: [UIAccessibilityElement] = []
+        // 标注按起始偏移插进段落之间，保持"读到这一段，紧接着听到这一段上的笔记"的顺序。
+        // 先放段落、再放落在它区间内的标注：反过来会让读者在听到正文之前
+        // 先听到"笔记：…"，不知道这段话是什么。
+        var pending = annotations.sorted { $0.range.location < $1.range.location }
+
+        for paragraph in paragraphs {
+            elements.append(makeTextElement(paragraph))
+            while let next = pending.first,
+                  next.range.location < NSMaxRange(paragraph.range) {
+                pending.removeFirst()
+                if let element = makeAnnotationElement(next) {
+                    elements.append(element)
+                }
+            }
+        }
+        // 落在图片/饰纹上、或页面末尾的标注：仍然要可访问，追加在最后。
+        for item in pending {
+            if let element = makeAnnotationElement(item) {
+                elements.append(element)
+            }
+        }
+
+        return elements
+    }
+
+    /// 段落 → 逐行焦点框。
+    ///
+    /// 图片附件不能走 `lineRects`：后者按 `font.lineHeight` 裁高度，
+    /// 图片的焦点框会缩成行首一条细带。这里用整行的 `boundingRect`。
+    private func accessibilityRects(for range: NSRange) -> [CGRect] {
+        if ReaderTextSemantics.isAttachment(in: chapterLayout.textStorage, at: range.location) {
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: range,
+                actualCharacterRange: nil
+            )
+            let visible = NSIntersectionRange(glyphRange, containerGlyphRange)
+            if visible.length > 0 {
+                let rect = layoutManager.boundingRect(forGlyphRange: visible, in: container)
+                if rect.width > 0, rect.height > 0 { return [rect] }
+            }
+        }
+        return lineRects(for: range)
+    }
+
+    private func makeTextElement(_ paragraph: ReaderAccessibleParagraph) -> UIAccessibilityElement {
+        let element = UIAccessibilityElement(accessibilityContainer: self)
+        element.accessibilityLabel = paragraph.label
+        if let frame = paragraph.frame {
+            element.accessibilityFrameInContainerSpace = frame
+        }
+
+        if paragraph.role.isHeading {
+            // 标题：VoiceOver 会先报「标题」再读内容，旋转转子可以按标题跳。
+            element.accessibilityTraits = [.header, .staticText]
+        } else if paragraph.role == .image {
+            element.accessibilityTraits = .image
+        } else {
+            element.accessibilityTraits = .staticText
+        }
+        return element
+    }
+
+    /// 自绘的高亮对 VoiceOver 是不可见的。为每一处标注生成一个可聚焦元素，
+    /// 让读屏用户也能发现、朗读并编辑它们。
+    private func makeAnnotationElement(_ item: AnnotationItem) -> UIAccessibilityElement? {
+        let rects = lineRects(for: item.range)
+        guard let first = rects.first else { return nil }
+        let union = rects.dropFirst().reduce(first) { $0.union($1) }
+
+        let element = AnnotationAccessibilityElement(accessibilityContainer: self)
+        element.onActivate = { [weak self] in
+            self?.onAnnotationTap?(item.id)
+        }
+        element.accessibilityFrameInContainerSpace = union
+        element.accessibilityLabel = item.hasNote
+            ? "笔记：\(item.quote)"
+            : "\(item.style.displayName)：\(item.quote)"
+        element.accessibilityValue = item.hasNote ? item.note : ""
+        element.accessibilityHint = "双击打开操作菜单，或用自定义动作编辑"
+        element.accessibilityTraits = .button
+
+        var actions: [UIAccessibilityCustomAction] = []
+        actions.append(UIAccessibilityCustomAction(name: "打开菜单", image: nil) { [weak self] _ in
+            self?.onAnnotationTap?(item.id)
+            return true
+        })
+        actions.append(UIAccessibilityCustomAction(name: "编辑标注", image: nil) { [weak self] _ in
+            self?.onAnnotationEdit?(item.id)
+            return true
+        })
+        actions.append(UIAccessibilityCustomAction(name: "复制原文", image: nil) { _ in
+            UIPasteboard.general.string = item.quote
+            return true
+        })
+        element.accessibilityCustomActions = actions
+        return element
     }
 }

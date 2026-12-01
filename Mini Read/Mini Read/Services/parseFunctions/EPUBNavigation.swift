@@ -187,6 +187,32 @@ enum EPUBPath {
         return fragment.removingPercentEncoding ?? fragment
     }
 
+    /// 归档内相对路径的安全判定（P0-5）。
+    ///
+    /// 用于两处「外部输入直接变磁盘路径」的地方：container.xml 的
+    /// `rootfile/@full-path`，以及 zip 中央目录里的条目名。
+    /// 允许反斜杠当分隔符（Windows 造包），但拒绝：
+    /// - 绝对路径（`/x`、`\x`、`\\server\share`）
+    /// - 盘符（`C:x`、`c:/x`）
+    /// - 任何 `..` 段
+    /// - 空名 / NUL 字节
+    ///
+    /// 只拒绝不净化：净化会把一个恶意包变成一个看起来正常的包。
+    nonisolated static func isSafeRelativePath(_ rawName: String) -> Bool {
+        guard !rawName.isEmpty, !rawName.contains("\0") else { return false }
+        if rawName.hasPrefix("/") || rawName.hasPrefix("\\") { return false }
+        if rawName.count >= 2 {
+            let chars = Array(rawName.prefix(2))
+            if chars[1] == ":", chars[0].isLetter { return false }
+        }
+        let normalized = rawName.replacingOccurrences(of: "\\", with: "/")
+        for component in normalized.split(separator: "/", omittingEmptySubsequences: false)
+        where component == ".." {
+            return false
+        }
+        return true
+    }
+
     /// 文件系统匹配键：大小写与 Unicode 归一化都不敏感。
     /// APFS 默认大小写不敏感，但 zip 里的文件名与 OPF 声明可能只差一个 NFC/NFD。
     static func canonicalKey(_ path: String) -> String {
@@ -559,7 +585,10 @@ enum EPUBNavigationParser {
             return ChapterProbe(title: nil, hasContent: false)
         }
 
-        let html = String(decoding: data, as: UTF8.self)
+        // 只读了前 96KB，可能截断在多字节字符中间：宽松解码，
+        // 尾部半个字符变成替换字符，不影响前面的 h1/title。
+        let html = TextFileDecoder.decode(data, mode: .lenient)?.text
+            ?? String(decoding: data, as: UTF8.self)
         guard let doc = try? HTML(html: html, encoding: .utf8) else {
             // 解析不了也保留：让阅读器按自己的错误路径处理，别在目录阶段吞掉。
             return ChapterProbe(title: nil, hasContent: true)
@@ -592,10 +621,12 @@ enum EPUBNavigationParser {
 
     // MARK: - 工具
 
+    /// 读一章正文 / 目录文档。
+    ///
+    /// 2026-11-30（P0-5）：改用编码嗅探。原来先试 UTF-8、再让系统猜，
+    /// 一本声明 UTF-16 的书会被猜成 MacRoman，目录与正文一起变乱码。
     private static func readText(at url: URL) -> String? {
-        if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
-        var encoding: String.Encoding = .utf8
-        return try? String(contentsOf: url, usedEncoding: &encoding)
+        TextFileDecoder.read(at: url, mode: .lenient)?.text
     }
 
     /// 目录标题清洗：折叠换行/连续空白，截到 200 字符。

@@ -7,7 +7,7 @@
 
 import SwiftUI
 import SwiftData
-import UIKit
+internal import UIKit
 
 
 struct BookContentView: View {
@@ -37,6 +37,8 @@ struct BookContentView: View {
     
     @State private var isShowBackArrow: Bool = false
     @State private var isShowContentPanel: Bool = false
+    /// 正文搜索 sheet（P1-5：所有搜索 UI 收进一张 sheet）。
+    @State private var isShowSearchSheet: Bool = false
     /// 笔记编辑器的输入。nil = 没有正在编辑的标注。
     @State private var annotationDraft: AnnotationDraft?
     @State private var toolbarHideTask: Task<Void, Never>?
@@ -207,6 +209,11 @@ struct BookContentView: View {
                         if isShowContentPanel {
                             setContentPanelVisible(false)
                         }
+                    },
+                    onSearchHostReady: { host in
+                        // 阅读器建好 / 拆除时把搜索能力交给 VM 的搜索状态机
+                        // （见 `ContentsPanelViewModel.attachSearchHost`）。
+                        contentsViewModel.attachSearchHost(host)
                     }
                 )
                 .sheet(item: $annotationDraft) { draft in
@@ -285,6 +292,10 @@ struct BookContentView: View {
         // 不会像绑定 @Published 那样被每帧的无关 body 求值反复触发。
         .animation(readerRevealAnimation, value: readerPhase)
         .ignoresSafeArea()
+        // 键盘弹出不得推动阅读界面：正文走 UIKit 分页，键盘避让会把
+        // PageViewController 的 frame 压矮，触发 `viewDidLayoutSubviews`
+        // 里的一次整章重排，视觉上就是「键盘一弹，整页文字跳一下 + 掉帧」。
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .preferredColorScheme(chromeScheme)
         .sheet(isPresented: Binding(
             get: { isShowContentPanel && !isRegular },
@@ -299,19 +310,33 @@ struct BookContentView: View {
                 .presentationDetents([.medium, .large])   // 支持半屏 / 全屏两档
                 .presentationDragIndicator(.visible)       // 显示系统抓手
         }
+        // 搜索：全部搜索 UI 收在一张 sheet 里（P1-5）。
+        // iPad / iPhone 同一口径；关闭即清理临时高亮与关键词（endSearch）。
+        .sheet(isPresented: $isShowSearchSheet, onDismiss: {
+            contentsViewModel.endSearch()
+            if isShowBackArrow {
+                scheduleToolbarAutoHide()
+            }
+        }) {
+            ReaderSearchSheet(viewModel: contentsViewModel)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         // MARK: - 浮动控件
         //
-        // 三个按钮（书签 / 目录 / 关闭）的**视觉圆盘**都是 48，
+        // 四个按钮（搜索 / 书签 / 目录 / 关闭）的**视觉圆盘**都是 48，
         // 可点击范围由 `ReaderToolbarButton` 内部的 60×60 命中盒提供。
         // 因此这里的每个内边距 / 间距都是「命中盒」口径：
         // 已经扣掉 6pt 的扩张量，圆盘位置与改版前逐像素一致。
+        // 搜索按钮固定在**左上方**（P1-5），其余三个仍在右上 / 底部原位。
         .overlay{
-            //iPadOS 按钮布局：三个按钮都在右上角、贴安全区上沿
+            //iPadOS 按钮布局：搜索在左上，书签/目录/关闭在右上角、贴安全区上沿
             if isRegular{
                 VStack{
                     // 间距用 `Pad.buttonSpacing`（20 - 12）：命中盒比圆盘宽 12，
                     // 沿用 20 会把圆盘撑开到 32，三个按钮看上去像散开了。
                     HStack(spacing: ReaderChromeMetrics.Pad.buttonSpacing){
+                        searchButton
                         Spacer()
                         bookmarkButton
                         TableButton
@@ -328,7 +353,11 @@ struct BookContentView: View {
                 // 内边距取自 `ReaderChromeMetrics.Phone`：阅读页的页码/标题元素
                 // 与这两个按钮「圆盘中心对齐」，两侧共用同一组常量才不会各改各的。
                 VStack{
+                    // 搜索在左上、关闭在右上：与 dismiss 同一高度与内边距口径。
                     HStack {
+                        searchButton
+                            .padding(ReaderChromeMetrics.Phone.buttonEdgeInset)
+                            .padding(.top, ReaderChromeMetrics.Phone.topButtonTopInset)
                         
                         Spacer()
                         dismissButton
@@ -455,6 +484,7 @@ struct BookContentView: View {
         cancelToolbarHideTask()
         guard isShowBackArrow,
               !isShowContentPanel,
+              !isShowSearchSheet,
               readerSettings.autoHideToolbar
         else { return }
 
@@ -465,7 +495,9 @@ struct BookContentView: View {
             } catch {
                 return
             }
-            guard !Task.isCancelled, !isShowContentPanel, readerSettings.autoHideToolbar else { return }
+            guard !Task.isCancelled, !isShowContentPanel, !isShowSearchSheet,
+                  readerSettings.autoHideToolbar
+            else { return }
             isShowBackArrow = false
             toolbarHideTask = nil
         }
@@ -500,22 +532,104 @@ struct BookContentView: View {
         previousIdleTimerDisabled = nil
     }
 
+    // MARK: - 搜索控件
+
+    /// 正文搜索入口。固定在浮动控件**左上方**（iPad / iPhone 同位，P1-5）。
+    ///
+    /// 与其余浮动按钮同一可见性策略（点击纸面切换 / 自动隐藏）；
+    /// 点击后以 sheet 呈现全部搜索 UI（见 `ReaderSearchSheet`）。
+    /// 书还没解析好（搜索宿主未挂上）时禁用而不是隐藏——按钮忽隐忽现
+    /// 比暂时不可用更让人困惑（与书签按钮同一口径）。
+    @ViewBuilder
+    private var searchButton: some View {
+        ReaderToolbarButton(
+            systemImage: "magnifyingglass",
+            action: { presentSearchPanel() },
+            isVisible: isShowBackArrow,
+            isBold: true,
+            isEnabled: contentsViewModel.canOpenReader,
+            iconColor: readerControlInk,
+            surfaceTone: readerSurfaceTone
+        )
+        .accessibilityLabel("搜索正文")
+        .accessibilityHint("在本书中查找关键词")
+    }
+
+    /// 打开 / 收起搜索 sheet。
+    ///
+    /// 与目录面板互斥：同一时间只呈现一张「找内容」的面板。
+    /// iPhone 上目录也是 sheet，两张 sheet 互换必须等第一张退场再呈现
+    /// 下一张（约 320ms 转场窗）——否则 SwiftUI 只肯呈现后一张并吞掉
+    /// 一次点击。
+    private func presentSearchPanel() {
+        if isShowSearchSheet {
+            // onDismiss 会接手 endSearch() 与自动隐藏的恢复。
+            isShowSearchSheet = false
+            return
+        }
+        if isShowContentPanel {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                setContentPanelVisible(false)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled, !isShowContentPanel, !isShowSearchSheet else { return }
+                setSearchSheetPresented(true)
+            }
+            return
+        }
+        setSearchSheetPresented(true)
+    }
+
+    /// 搜索 sheet 的统一开合入口：显示期间保留控件可见、暂停自动隐藏
+    /// （与目录面板 `setContentPanelVisible` 同一口径）。
+    private func setSearchSheetPresented(_ presented: Bool) {
+        isShowSearchSheet = presented
+        if presented {
+            isShowBackArrow = true
+            cancelToolbarHideTask()
+        } else if isShowBackArrow {
+            scheduleToolbarAutoHide()
+        }
+    }
+
     // MARK: - 目录控件
     @ViewBuilder
     private var TableButton: some View {
         ReaderToolbarButton(
             systemImage: "list.dash",
-            action: {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    setContentPanelVisible(!isShowContentPanel)
-                }
-            },
+            action: { presentContentPanel() },
             isVisible: isShowBackArrow,
             isBold: true,
             iconColor: readerControlInk,
             surfaceTone: readerSurfaceTone
         )
         .accessibilityLabel("目录")
+    }
+
+    /// 打开 / 收起目录面板。
+    private func presentContentPanel() {
+        if isShowContentPanel {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                setContentPanelVisible(false)
+            }
+            return
+        }
+        // 与搜索面板互斥（见 `presentSearchPanel` 的说明）。
+        if isShowSearchSheet {
+            isShowSearchSheet = false
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled, !isShowContentPanel, !isShowSearchSheet else { return }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    setContentPanelVisible(true)
+                }
+            }
+            return
+        }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            setContentPanelVisible(true)
+        }
     }
 
     // MARK: - 书签控件

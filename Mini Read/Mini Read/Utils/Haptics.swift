@@ -5,7 +5,7 @@
 //  「设置 → 通用设置 → 触觉反馈」开关的**唯一**读取点，也是全 App 唯一的震动入口。
 //
 
-import UIKit
+internal import UIKit
 import SwiftData
 
 /// 触觉反馈总闸。

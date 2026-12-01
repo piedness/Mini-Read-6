@@ -22,7 +22,7 @@
 
 import SwiftUI
 import SwiftData
-import UIKit
+internal import UIKit
 
 // MARK: - 书库挑选
 

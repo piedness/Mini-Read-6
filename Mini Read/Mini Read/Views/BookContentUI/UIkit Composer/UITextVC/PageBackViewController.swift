@@ -20,7 +20,7 @@
 //  背面 VC 也不会引起内存抖动。
 //
 
-import UIKit
+internal import UIKit
 
 // MARK: - 透印参数
 

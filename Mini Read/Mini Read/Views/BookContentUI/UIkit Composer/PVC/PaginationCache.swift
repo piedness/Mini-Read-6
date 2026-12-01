@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 import CryptoKit
 
 // MARK: - 稳定哈希（跨进程确定）

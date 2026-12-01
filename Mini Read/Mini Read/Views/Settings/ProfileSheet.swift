@@ -1,17 +1,30 @@
 import SwiftUI
 import PhotosUI
-import UIKit
+internal import UIKit
 import SwiftData
 
 struct ProfileView: View {
 
     @Query private var books: [bookItem]
     @Query private var progressRecords: [ReadingProgressRecord]
-    @Query private var readingSessions: [ReadingSession]
+    @Query(sort: \ReadingSession.endedAt)
+    private var readingSessions: [ReadingSession]
+    @Query private var bookmarks: [Bookmark]
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Bindable var settings: AppSettings
+
+    /// 与首页、统计详情同一份聚合结果（`ReadingStatsEngine`）。
+    /// 个人页不再自己算今日 / 连续 / 总时长——旧实现只扫 session，
+    /// 与首页用「session + 已读章节 + 最近打开」算出来的连续天数天然对不上。
+    @State private var snapshot: ReadingStatsSnapshot?
+
+    /// 统计卡点击进入「阅读数据」详情。所有卡片都通向同一页：
+    /// 那一页本来就按区块回答了「读了什么 / 读得怎么样」，
+    /// 为一个数字再造四个详情页只会让信息分叉。
+    @State private var showsStatsDetail = false
 
     // 动画状态控制：用于递进式出场动效
     @State private var appearStep: Int = 0
@@ -54,8 +67,14 @@ struct ProfileView: View {
                     .fontWeight(.semibold)
                 }
             }
+            .navigationDestination(isPresented: $showsStatsDetail) {
+                ReadingStatsView(settings: settings)
+            }
             .onAppear {
                 triggerEntranceAnimation()
+            }
+            .task(id: reloadKey) {
+                await reload()
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
@@ -64,6 +83,12 @@ struct ProfileView: View {
     // MARK: - 触发递进动画
     
     private func triggerEntranceAnimation() {
+        // 「减弱动态效果」下不做位移与延迟：内容直接到位。
+        guard !reduceMotion else {
+            appearStep = 3
+            return
+        }
+
         let spring = Animation.spring(response: 0.5, dampingFraction: 0.8, blendDuration: 0)
         
         withAnimation(spring.delay(0.05)) { appearStep = 1 }
@@ -100,7 +125,8 @@ extension ProfileView {
 
     private var statsGrid: some View {
 
-        let s = profileStats
+        let overview = snapshot?.overview
+        let insights = snapshot?.insights
 
         return LazyVGrid(
             columns: [
@@ -111,40 +137,53 @@ extension ProfileView {
         ) {
 
             statCard(
-                value: "\(s.booksFinished)",
+                value: overview.map { "\($0.finishedBooks)" } ?? "—",
                 label: "已读完",
-                icon: "book.closed.fill"
+                icon: "book.closed.fill",
+                accessibility: overview.map { "已读完 \($0.finishedBooks) 本" }
             )
 
             statCard(
-                value: formatK(s.totalChapters),
+                value: insights.map { formatK($0.chaptersReadTotal) } ?? "—",
                 label: "已读章节",
-                icon: "text.book.closed.fill"
+                icon: "text.book.closed.fill",
+                accessibility: insights.map { "已读章节 \($0.chaptersReadTotal) 章" }
             )
 
             statCard(
-                value: "\(s.totalHours)h",
+                value: overview.map { StatsFormat.duration($0.totalSeconds) } ?? "—",
                 label: "总时长",
-                icon: "hourglass"
+                icon: "hourglass",
+                accessibility: overview.map { "总阅读时长 \(StatsFormat.duration($0.totalSeconds))" }
             )
 
             statCard(
-                value: "\(s.currentStreak)天",
+                value: overview.map { "\($0.currentStreak)天" } ?? "—",
                 label: "连续阅读",
-                icon: "flame.fill"
+                icon: "flame.fill",
+                // 「最长连续」此前算出来没有展示；它是连续天数这张卡最好的注脚。
+                note: overview.map { "最长 \($0.longestStreak) 天" },
+                accessibility: overview.map {
+                    "连续阅读 \($0.currentStreak) 天，最长连续 \($0.longestStreak) 天"
+                }
             )
         }
     }
 
+    /// 一张指标卡。整张卡是一个按钮：点进「阅读数据」详情，
+    /// 不再只是震一下——那会让人以为界面没反应。
     private func statCard(
         value: String,
         label: String,
-        icon: String
+        icon: String,
+        note: String? = nil,
+        accessibility: String? = nil
     ) -> some View {
 
-        Button(action: {
+        Button {
             triggerHaptic(.light)
-        }) {
+            showsStatsDetail = true
+        } label: {
             HStack(spacing: 14) {
 
                 Image(systemName: icon)
@@ -157,17 +196,29 @@ extension ProfileView {
                     Text(value)
                         .font(.system(.title3, design: .rounded).weight(.bold))
                         .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .multilineTextAlignment(.leading)
 
                     Text(label)
                         .font(.caption)
                         .fontWeight(.medium)
                         .foregroundStyle(.secondary)
+
+                    if let note {
+                        Text(note)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 18)
             .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(Color(.secondarySystemGroupedBackground))
@@ -175,6 +226,9 @@ extension ProfileView {
             )
         }
         .buttonStyle(TactileCardStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibility ?? "\(label) \(value)")
+        .accessibilityHint("打开阅读数据详情")
     }
 }
 
@@ -197,7 +251,7 @@ extension ProfileView {
             }
 
             HeatmapGridView(
-                data: heatmapActivities,
+                days: heatmapDays,
                 themeColor: themeColor
             )
 
@@ -209,6 +263,12 @@ extension ProfileView {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
         )
+    }
+
+    /// 逐日数据来自引擎的 `heatmapDays`（按本地日边界切分），
+    /// 不在视图里再扫一遍 session——两套按天切分迟早会差一小时。
+    private var heatmapDays: [ReadingStatsDay] {
+        snapshot?.overview.heatmapDays ?? []
     }
 
     private var heatmapLegend: some View {
@@ -248,165 +308,34 @@ extension ProfileView {
 
 extension ProfileView {
 
-    private var profileStats: ProfileStats {
+    /// 只用一个 key 驱动重算：条数 + 最后一条结束时间覆盖「新增」与「合并」，
+    /// 其余计数覆盖书籍、章节与书签的变化。
+    private var reloadKey: String {
+        let lastEnd = readingSessions.last?.endedAt.timeIntervalSince1970 ?? 0
+        return [
+            "\(readingSessions.count)",
+            "\(lastEnd)",
+            "\(books.count)",
+            "\(progressRecords.count)",
+            "\(bookmarks.count)"
+        ].joined(separator: "|")
+    }
 
-        let totalSeconds = readingSessions.reduce(0) {
-            $0 + max(0, $1.durationSeconds)
-        }
-
-        let totalHours = Int(round(Double(totalSeconds) / 3600.0))
-
-        // 读完 = 进度 100%。旧判据是「有记录且记录全已读」，而记录只在标记已读时
-        // 才 insert，条件恒真——只要翻开过一本就算读完，数量虚高。
-        let booksFinished = books.filter { $0.readingProgress == 1.0 }.count
-
-        let totalChapters = progressRecords.filter(\.isRead).count
-
-        let activeDays = allReadingActiveDays
-
-        return ProfileStats(
-            booksFinished: booksFinished,
-            totalChapters: totalChapters,
-            totalHours: totalHours,
-            currentStreak: currentStreakDays(from: activeDays),
-            longestStreak: longestStreakDays(from: activeDays)
+    private func reload() async {
+        let input = ReadingStatsInput(
+            range: .month,
+            sessions: readingSessions,
+            books: books,
+            progressRecords: progressRecords,
+            bookmarks: bookmarks
         )
-    }
 
-    private var allReadingActiveDays: [Date] {
+        let result = await Task.detached(priority: .utility) {
+            ReadingStatsEngine.build(input)
+        }.value
 
-        let calendar = Calendar.current
-
-        let days = readingSessions.compactMap {
-            session in
-            calendar.startOfDay(for: session.startedAt)
-        }
-
-        return Array(Set(days)).sorted()
-    }
-
-    private var heatmapActivities: [DayActivity] {
-
-        let calendar = Calendar.current
-
-        let today = calendar.startOfDay(for: Date())
-
-        guard let startDate = calendar.date(
-            byAdding: .day,
-            value: -83,
-            to: today
-        ) else {
-            return []
-        }
-
-        var result: [DayActivity] = []
-
-        for offset in 0..<84 {
-
-            guard let day = calendar.date(
-                byAdding: .day,
-                value: offset,
-                to: startDate
-            ) else {
-                continue
-            }
-
-            let dayStart = calendar.startOfDay(for: day)
-
-            guard let dayEnd = calendar.date(
-                byAdding: .day,
-                value: 1,
-                to: dayStart
-            ) else {
-                continue
-            }
-
-            let totalSeconds = readingSessions.reduce(0) {
-                partial, session in
-
-                let overlapStart = max(session.startedAt, dayStart)
-                let overlapEnd = min(session.endedAt, dayEnd)
-
-                let overlap = overlapEnd.timeIntervalSince(overlapStart)
-
-                return partial + max(0, Int(overlap))
-            }
-
-            result.append(
-                DayActivity(
-                    date: dayStart,
-                    minutes: totalSeconds / 60
-                )
-            )
-        }
-
-        return result
-    }
-
-    private func currentStreakDays(
-        from activeDays: [Date]
-    ) -> Int {
-
-        let calendar = Calendar.current
-        let activeSet = Set(activeDays)
-
-        var streak = 0
-        var cursor = calendar.startOfDay(for: Date())
-
-        while activeSet.contains(cursor) {
-
-            streak += 1
-
-            guard let previous = calendar.date(
-                byAdding: .day,
-                value: -1,
-                to: cursor
-            ) else {
-                break
-            }
-
-            cursor = previous
-        }
-
-        return streak
-    }
-
-    private func longestStreakDays(
-        from activeDays: [Date]
-    ) -> Int {
-
-        let calendar = Calendar.current
-
-        guard !activeDays.isEmpty else {
-            return 0
-        }
-
-        var longest = 1
-        var current = 1
-
-        for index in 1..<activeDays.count {
-
-            let previous = activeDays[index - 1]
-            let currentDay = activeDays[index]
-
-            let diff = calendar.dateComponents(
-                [.day],
-                from: previous,
-                to: currentDay
-            ).day ?? 0
-
-            if diff == 1 {
-
-                current += 1
-                longest = max(longest, current)
-
-            } else if diff > 1 {
-
-                current = 1
-            }
-        }
-
-        return longest
+        guard !Task.isCancelled else { return }
+        snapshot = result
     }
 
     private func formatK(_ value: Int) -> String {
@@ -426,18 +355,18 @@ extension ProfileView {
 
 private struct HeatmapGridView: View {
 
-    let data: [DayActivity]
+    let days: [ReadingStatsDay]
     let themeColor: Color
 
     private let rows = 7
 
-    private var columns: [[DayActivity]] {
+    private var columns: [[ReadingStatsDay]] {
 
-        stride(from: 0, to: data.count, by: rows).map {
+        stride(from: 0, to: days.count, by: rows).map {
             start in
 
             Array(
-                data[start..<min(start + rows, data.count)]
+                days[start..<min(start + rows, days.count)]
             )
         }
     }
@@ -445,7 +374,7 @@ private struct HeatmapGridView: View {
     var body: some View {
 
         let maxMinutes = max(
-            data.map(\.minutes).max() ?? 0,
+            days.map(minutes).max() ?? 0,
             1
         )
 
@@ -474,6 +403,21 @@ private struct HeatmapGridView: View {
             }
             
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("阅读活跃度")
+        .accessibilityValue(summary)
+    }
+
+    /// VoiceOver 不需要逐格朗读 84 个方块；一句汇总比 84 个「0 分钟」有用得多。
+    private var summary: String {
+        guard !days.isEmpty else { return "还没有数据" }
+        let active = days.filter { $0.seconds > 0 }.count
+        let total = days.reduce(0) { $0 + $1.seconds }
+        return "最近 \(days.count) 天中有 \(active) 天阅读，合计 \(StatsFormat.duration(total))"
+    }
+
+    private func minutes(_ day: ReadingStatsDay) -> Int {
+        day.seconds / 60
     }
 
     private var weekdayLabels: some View {
@@ -495,12 +439,12 @@ private struct HeatmapGridView: View {
     }
 
     private func cell(
-        item: DayActivity,
+        item: ReadingStatsDay,
         maxMinutes: Int
     ) -> some View {
 
         let opacity = intensity(
-            minutes: item.minutes,
+            minutes: minutes(item),
             maxMinutes: maxMinutes
         )
 
@@ -690,21 +634,3 @@ struct TactileCardStyle: ButtonStyle {
 
 // `triggerHaptic` 已移入 `Utils/Haptics.swift`：它现在承载「触觉反馈」开关的
 // 判断，不再是本文件私有的小工具，放在视图文件里会让人误以为只有这里用。
-
-private struct ProfileStats {
-
-    let booksFinished: Int
-    let totalChapters: Int
-    let totalHours: Int
-
-    let currentStreak: Int
-    let longestStreak: Int
-}
-
-private struct DayActivity: Identifiable {
-
-    let id = UUID()
-
-    let date: Date
-    let minutes: Int
-}

@@ -30,12 +30,15 @@ public struct NCXDocument {
     public let document: Kanna.XMLDocument
 
     init?(url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        // 编码走嗅探（P0-5）：NCX 同样有 UTF-16 的合规书，硬编码 UTF-8 会
+        // 让整本目录消失——而且是静默消失。这里用宽松模式：目录是「可退化」
+        // 的信息，宁可有个别替换字符，也不要整棵目录树判死。
+        guard let decoded = TextFileDecoder.read(at: url, mode: .lenient) else { return nil }
 
         // NCX 是 XML，正常应带命名空间。坏书会漏声明，甚至写成 HTML 风格；
         // 依次退回 XML 无命名空间 → HTML 容错解析，别让整本书的目录消失。
-        let xml = try? Kanna.XML(xml: data, encoding: .utf8)
-        let html = xml == nil ? (try? Kanna.HTML(html: data, encoding: .utf8)) : nil
+        let xml = try? Kanna.XML(xml: decoded.text, encoding: .utf8)
+        let html = xml == nil ? (try? Kanna.HTML(html: decoded.text, encoding: .utf8)) : nil
         guard let document = xml ?? html else { return nil }
 
         let ns = XPath.ncx.namespace

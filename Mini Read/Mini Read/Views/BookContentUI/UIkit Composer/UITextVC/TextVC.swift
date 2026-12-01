@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 
 // MARK: - TextViewController
 
@@ -25,6 +25,12 @@ class TextViewControllerTest: UIViewController {
     private let chapterTitle: String?
     /// 本页两个元素的布局（含「不显示」）。由父 VC 从设置 + 章节位置算出。
     private let chromePlacement: ReaderChrome.Placement
+    /// 本页版面实际采用的系统字号缩放因子。
+    ///
+    /// 与正文共用**同一次排版**的倍率（见 `PaginationConfig.typeScale`），
+    /// 而不是自己再去读一次系统档位：重排前后两页并存的窗口里，读系统档位
+    /// 会让页脚字号和正文不是同一批的产物。页码/标题跟着正文放大，但有上界。
+    private let typeScale: CGFloat
     let selectionState: SelectionState
     /// 本章共享的标注投影。同一章的每一页拿到的是同一个实例。
     let annotationState: ChapterAnnotationState
@@ -74,6 +80,7 @@ class TextViewControllerTest: UIViewController {
          background: ReadingBackground,
          settings: AppSettings,
          margins: ReaderMargins,
+         typeScale: CGFloat = 1,
          chapterTitle: String?,
          chromePlacement: ReaderChrome.Placement,
          selectionState: SelectionState? = nil,
@@ -83,6 +90,7 @@ class TextViewControllerTest: UIViewController {
         self.background      = background
         self.settings        = settings
         self.margins         = margins
+        self.typeScale       = typeScale
         self.chapterTitle    = chapterTitle
         self.chromePlacement = chromePlacement
         self.selectionState  = selectionState ?? SelectionState()
@@ -286,6 +294,22 @@ class TextViewControllerTest: UIViewController {
         return overlay.containsHandle(at: overlay.convert(point, from: view))
     }
 
+    // MARK: - 搜索命中高亮
+
+    /// 本页所在章的共享排版对象。
+    ///
+    /// 搜索高亮是**章级**状态（同一章每一页共享同一个 `ChapterLayout`），
+    /// 清理时需要拿到它；持有者是阅读器容器，不是某一页。
+    var sharedChapterLayout: ChapterLayout { chapterLayout }
+
+    /// 显示 / 清除本次搜索命中的临时高亮。
+    ///
+    /// 只改章内共享状态，不写任何持久化数据：翻页、换章、关闭面板时
+    /// 由容器清空（见 `MainViewController.clearSearchHighlight`）。
+    func applySearchHighlight(_ range: NSRange?) {
+        chapterLayout.searchHighlight.range = range
+    }
+
     // MARK: - Font
 
     /// 页眉/页脚用的字体。
@@ -337,17 +361,27 @@ class TextViewControllerTest: UIViewController {
         NSLayoutConstraint.activate(constraints)
     }
 
-    /// 页眉/页脚元素共用的外观。
+    /// 页眉/页脚共用的外观。
+    ///
+    /// 字号 = 基准 16 × 系统字号倍率，收在 `maximumChromeFontSize`：
+    /// 正文在 AX5 下会放大到两倍多，页脚若还钉在 16pt 会像另一套界面；
+    /// 但它不是正文，长到 30pt 以上又会跟正文抢版面。
     private func makeChromeLabel() -> UILabel {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font          = resolvedFont(ofSize: 16)
+        label.font          = resolvedFont(
+            ofSize: ReaderTypeScale.chromeFontSize(base: Self.chromeBaseFontSize, scale: typeScale)
+        )
         label.textColor     = background.textTone.secondaryInkColor
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
+        label.adjustsFontForContentSizeCategory = false
         label.isAccessibilityElement = true
         return label
     }
+
+    /// 页眉/页脚的基准字号（Dynamic Type 默认档 `.large` 下的视觉尺寸）。
+    private static let chromeBaseFontSize: CGFloat = 16
 
     /// 水平约束：偏左/偏右贴正文版心的左右边界，居中则整体居中。
     private func horizontalConstraints(
@@ -446,6 +480,14 @@ class TextViewControllerTest: UIViewController {
             range.length,
             ReaderLocation.makePreview(from: raw, limit: previewLimit)
         )
+    }
+
+    /// 本页首字符在章节文本中的偏移（阅读进度锚点）。
+    ///
+    /// 与 `bookmarkAnchor` 的 `start` 同一套坐标，但不取预览文字：进度保存每次
+    /// 翻页都会写一次，没必要为它桥接一段正文。
+    var pageStartCharacterOffset: Int? {
+        chapterLayout.characterOffset(forPage: pageIndex)
     }
 
     /// 字符锚点 → 本章页下标（书签跳转用）。由 `ChapterLayout` 在当前排版上解析。

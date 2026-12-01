@@ -1,7 +1,7 @@
 import SwiftUI
 internal import Combine
 import SwiftData
-import UIKit
+internal import UIKit
 
 // MARK: - ViewModel
 
@@ -68,6 +68,30 @@ final class ContentsPanelViewModel: ObservableObject {
 
     /// 从笔记列表跳转后的聚焦请求（让目标标注闪一下）。
     @Published private(set) var annotationFocusRequest: AnnotationFocusRequest?
+
+    // MARK: - 正文搜索
+
+    /// 阅读器提供的搜索能力。
+    ///
+    /// 弱引用：阅读器随 `fullScreenCover` 拆装，外壳不该把一整棵 UIKit
+    /// 页面树 + 索引钉在内存里。注入与失效都经 `attachSearchHost`。
+    weak var searchHost: ReaderSearchHost?
+
+    /// 当前关键词（已按上限截断）。输入框直接绑它。
+    @Published private(set) var searchQuery: String = ""
+
+    @Published private(set) var searchResults: [ChapterSearchHit] = []
+    @Published private(set) var searchState: ReaderSearchState = .idle
+    @Published private(set) var searchProgress: ReaderSearchProgress = .idle
+
+    /// 当前选中的命中（上一处/下一处、列表高亮都用它）。
+    @Published private(set) var selectedSearchHitID: String?
+
+    /// 搜索任务（含输入防抖）。换关键词、关面板、退出阅读器都会取消。
+    private var searchTask: Task<Void, Never>?
+
+    /// 输入防抖：中文输入法逐字上屏，每敲一个字搜一遍会把索引刷爆。
+    private static let searchDebounceMilliseconds = 220
 
     /// 当前页是否已有书签。书签按钮的填充态与"轻点移除"都依赖它。
     var isCurrentPageBookmarked: Bool {
@@ -783,6 +807,148 @@ final class ContentsPanelViewModel: ObservableObject {
         }
         return lhs.createdAt < rhs.createdAt
     }
+
+    // MARK: - 正文搜索
+
+    /// 注入 / 移除阅读器的搜索能力。
+    ///
+    /// 阅读器建好时注入，拆除时传 nil。索引推进的回调在这里统一挂：
+    /// 外壳只需要"有新章建好了 → 用当前关键词再筛一遍"。
+    func attachSearchHost(_ host: ReaderSearchHost?) {
+        searchHost = host
+        guard let host else {
+            searchTask?.cancel()
+            searchTask = nil
+            return
+        }
+        host.onSearchIndexUpdated = { [weak self] in
+            guard let self, !self.isDiscarded, !self.searchQuery.isEmpty else { return }
+            self.runSearch(debounce: false)
+        }
+    }
+
+    /// 打开搜索面板。输入框保留上一次的关键词（读者常回头改一个字）。
+    func beginSearch() {
+        guard searchHost != nil else { return }
+        if !searchQuery.isEmpty, searchResults.isEmpty {
+            runSearch(debounce: false)
+        }
+    }
+
+    /// 关闭搜索面板 / 离开阅读器。
+    ///
+    /// 必须清高亮：临时高亮只属于"正在找的那一处"，面板一关就该消失。
+    /// 索引文档保留在阅读器里，下次打开面板可以直接复用（不重新排版）。
+    func endSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        searchHost?.cancelSearchIndexing()
+        searchHost?.clearSearchHighlight()
+        searchQuery = ""
+        searchResults = []
+        selectedSearchHitID = nil
+        searchState = .idle
+        searchProgress = .idle
+    }
+
+    /// 输入变化。防抖后搜；清空立即回到初始态。
+    func updateSearchQuery(_ text: String) {
+        let clamped = text.count > SearchText.maxQueryLength
+            ? String(text.prefix(SearchText.maxQueryLength))
+            : text
+        guard clamped != searchQuery else { return }
+        searchQuery = clamped
+        // 关键词一变，上一次命中的临时高亮就不再代表"你要找的东西"。
+        // 只在这里清：索引进度刷新会以同一个关键词重跑，那不该打断读者。
+        searchHost?.clearSearchHighlight()
+        runSearch(debounce: true)
+    }
+
+    /// 立即执行（点键盘「搜索」键 / 索引进度更新时用）。
+    func searchImmediately() {
+        runSearch(debounce: false)
+    }
+
+    private func runSearch(debounce: Bool) {
+        searchTask?.cancel()
+
+        let query = searchQuery
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            selectedSearchHitID = nil
+            searchState = .idle
+            return
+        }
+
+        searchState = .searching
+        searchTask = Task { [weak self] in
+            if debounce {
+                try? await Task.sleep(for: .milliseconds(Self.searchDebounceMilliseconds))
+            }
+            guard !Task.isCancelled, let self else { return }
+            guard let host = self.searchHost else {
+                self.searchState = .idle
+                return
+            }
+
+            let output = await host.searchBook(trimmed)
+            guard !Task.isCancelled, self.searchQuery == query else { return }
+            self.applySearchOutput(output)
+        }
+    }
+
+    private func applySearchOutput(_ output: ReaderSearchOutput) {
+        searchProgress = output.progress
+        searchResults = output.hits
+
+        if let id = selectedSearchHitID, !output.hits.contains(where: { $0.id == id }) {
+            // 关键词变了 / 换书了：旧的选中项不存在，清掉高亮归属。
+            selectedSearchHitID = nil
+        }
+        searchState = output.hits.isEmpty ? .noResults : .results
+    }
+
+    /// 跳到一处命中。走目录同一条跳转链路（字符锚点），落页后由阅读器点亮高亮。
+    func jump(to hit: ChapterSearchHit) {
+        guard !isDiscarded else { return }
+        selectedSearchHitID = hit.id
+
+        if let subID = srcToSubID[hit.src] {
+            updateSelection(src: hit.src, id: subID)
+        } else {
+            currentSrc = hit.src
+            book.lastReadSrc = hit.src
+            persistDebounced()
+        }
+
+        tocJumpRequest = TOCJumpRequest(
+            id: UUID(),
+            src: hit.src,
+            characterOffset: hit.characterOffset,
+            searchHighlightLength: hit.length
+        )
+    }
+
+    /// 上一处 / 下一处。
+    ///
+    /// 没有选中项时：下一处从第一条开始、上一处从最后一条开始——读者点这个
+    /// 按钮的意图是"带我去看命中"，而不是"你必须先点一条结果"。
+    func selectAdjacentSearchHit(offset: Int) {
+        guard !searchResults.isEmpty, offset != 0 else { return }
+
+        let target: Int
+        if let current = searchResults.firstIndex(where: { $0.id == selectedSearchHitID }) {
+            target = min(max(0, current + offset), searchResults.count - 1)
+        } else {
+            target = offset > 0 ? 0 : searchResults.count - 1
+        }
+        jump(to: searchResults[target])
+    }
+
+    var canSelectPreviousSearchHit: Bool { !searchResults.isEmpty }
+
+    var canSelectNextSearchHit: Bool { !searchResults.isEmpty }
 
     // MARK: - 标注
 

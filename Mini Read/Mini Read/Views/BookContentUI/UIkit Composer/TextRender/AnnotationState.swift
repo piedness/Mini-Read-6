@@ -15,7 +15,7 @@
 //  避免 UIKit 层与 SwiftData 上下文产生第二条写路径。
 //
 
-import UIKit
+internal import UIKit
 
 // MARK: - 观察者
 

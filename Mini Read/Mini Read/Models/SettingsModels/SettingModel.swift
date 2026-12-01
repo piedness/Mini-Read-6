@@ -28,11 +28,29 @@ final class AppSettings {
     var firstLineIndent: Bool = true
 
     // 1. 阅读体验 - 主题与色彩
+    //
+    // ⚠️ 已下线（P1-1）：下面五个字段从未有过消费方，纸面与墨色早已由
+    //    `ReadingBackground`（readingBackgroundMode / ColorHex / ImageSource）
+    //    统一决定。它们不再进设置页、不再进配置文件、也不再被 reset 写入；
+    //    列本身保留，是为了不改动已发布 store 的 schema（见全局约束 9）。
+    //    未来新增 StoreSchemaV3 时可统一删除列，步骤见 StoreSchema.swift 文件头。
     var currentTheme: String = "default"
     var customBackgroundColor: String = "#FFFFFF"
     var customTextColor: String = "#000000"
     var customLinkColor: String = "#007AFF"
     var customSelectionColor: String = "#FFD700"
+
+    /// App 外壳外观：跟随系统 / 浅色 / 深色。取值见 `AppAppearanceMode`。
+    ///
+    /// P1-2 起接管根视图的 `preferredColorScheme`。阅读器的纸面与墨色仍由
+    /// `ReadingBackground` 独立决定，两者互不覆盖。
+    var appAppearanceMode: String = AppAppearanceMode.system.rawValue
+
+    /// ⚠️ 已下线（P1-2）：被 `appAppearanceMode` 取代。
+    ///
+    /// Bool 无法表达「显式浅色」，留着它只会让「跟随系统 / 浅色 / 深色」
+    /// 出现两套真值。列本身保留（不改已发布 store 的形状），数值由
+    /// `AppAppearanceMigration` 一次性折算进三态字段后冻结。
     var followSystemAppearance: Bool = true
 
     // 1. 阅读体验 - 阅读背景扩展
@@ -63,8 +81,20 @@ final class AppSettings {
     var autoHideToolbar: Bool = true
     var toolbarHideDelay: Double = 3.0 
     var keepScreenOn: Bool = true
+    /// 冷启动时是否自动接回上次没关掉的阅读会话。
+    ///
+    /// 只管「进程被系统回收后再打开 App」这一条路径（见 `TabsView.restoreReaderIfNeeded`）。
+    /// 关掉不会丢进度：阅读位置由 `lastReadSrc` + `PageProgress` 保存，与这里无关。
+    ///
+    /// 界面入口在「阅读体验 → 辅助功能 → 启动恢复」（P1-3 起由实验性功能晋升），
+    /// 默认关闭。
+    var restoreReaderOnLaunch: Bool = false
 
     // 2. 书库管理 - 视图与组织
+    //
+    // ⚠️ 已下线（P1-1）：libraryViewMode / listViewStyle 都没有消费方，
+    //    书架始终按 `BookCardFlow` 的自适应网格呈现；「显示方式」控件已移除。
+    //    列保留为旧 store 的兼容占位，不再读写。
     var libraryViewMode: String = "grid"
     var listViewStyle: String = "standard"
     // 默认值取「添加时间（最新）」而非「最近阅读」：前者是书架原本就有的顺序
@@ -79,10 +109,20 @@ final class AppSettings {
     var duplicateHandling: String = "skip"
 
     // 2. 书库管理 - 存储管理
+    //
+    // storageLocation 从未有过消费方（「存储管理」页展示的是真实路径），已下线。
     var storageLocation: String = "local"
+    /// 分页缓存磁盘上限（MB）。启动时与打开「存储管理」页时各检查一次，
+    /// 超过上限就清理可重建的分页缓存，见 `StorageCleaner.autoCleanPaginationCacheIfNeeded`。
     var cacheSizeLimit: Int = 500
-    var preloadPages: Int = 5
+    /// 向后预取章节数（不含当前章之前的那一章）。
+    ///
+    /// 接通前该值只被设置页展示、无人读取；P1-1 起用于 `MainViewController`
+    /// 的预取窗口。上限 5：`pageCache` 的容量与它联动，再大就是纯粹的内存开销。
+    var preloadPages: Int = AppSettings.defaultPreloadPages
+    /// 封面缓存画质，取值见 `ImageCacheQuality`。
     var imageCacheQuality: String = "standard"
+    /// 空间不足或超过 `cacheSizeLimit` 时自动清理分页缓存。
     var autoCleanCache: Bool = true
 
     // 3. 笔记与标注
@@ -98,6 +138,10 @@ final class AppSettings {
     var showNoteCount: Bool = true
 
     // 10. 系统设置
+    //
+    // ⚠️ 已下线（P1-1）：appLanguage 无本地化资源、dateFormat 无消费方、
+    //    developerMode 没有任何 UI 能打开它（存储页的目录浏览器改为 DEBUG 门控）。
+    //    三列均保留为兼容占位，不再读写。
     var appLanguage: String = "system"
     var dateFormat: String = "system"
     var hapticFeedback: Bool = true
@@ -111,8 +155,15 @@ final class AppSettings {
     var appBackgroundGradientStartHex: String = "#F8FAFF"
     var appBackgroundGradientEndHex: String = "#E2E9F7"
     var appBackgroundImageSource: String = "AppBG.jpg"
+    /// 背景图历史保留张数（「个性化 → 保留历史图片」）。
+    /// P1-1 之前设置页把它写进 UserDefaults（`bgImageCacheLimit`），这一列是死值；
+    /// 现在两者合并到这里，启动时有一次单向往迁（见 `SettingsWiringMigration`）。
     var maxImageCacheCount: Int = 5
-    
+
+    // ⚠️ 已下线（P1-1）：三个 _Dark 变体只被「重置背景」在深色下复制使用，
+    //    而那段逻辑本身就是强制深色时代的产物。重置现在按当前
+    //    colorScheme 取内置默认值（见 CustomizeSettingsView.resetBackground），
+    //    三列保留为兼容占位。
     var appBackgroundColorHex_Dark: String = "#242424"
     var appBackgroundGradientStartHex_Dark: String = "#F8FAFF"
     var appBackgroundGradientEndHex_Dark: String = "#E2E9F7"
@@ -120,6 +171,12 @@ final class AppSettings {
     // ⚠️ 给本类新增持久化属性后，必须同步在文件末尾 AppSettings.resetToDefaults() 里补一行，
     //    否则「通用设置 → 恢复默认设置」会悄悄漏掉该项。
     init() {}
+
+    /// 向后预取章节数的出厂默认值。
+    ///
+    /// 放在类型上而不是散落三处字面量：属性初值、`resetToDefaults()`、
+    /// `SettingsWiringMigration` 与阅读器的 `ReaderPrefetchWindow` 必须同一个数。
+    static let defaultPreloadPages = 2
 }
 
 // MARK: - Enums
@@ -315,7 +372,7 @@ extension AppSettings {
         marginBottom     = 85.0
         marginLeft       = 40.0
         marginRight      = 40.0
-        textAlignment    = "justified"
+        textAlignment    = ReaderTextAlignment.justified.rawValue
         firstLineIndent  = true
     }
 
@@ -324,6 +381,10 @@ extension AppSettings {
     /// - Important: **新增持久化属性时必须在这里补一行赋值**。赋值顺序刻意镜像
     ///   `AppSettings` 的属性声明顺序，方便两边对照 review。漏写一项的表现是
     ///   「点了恢复默认，只有这一项纹丝不动」，在 UI 上几乎不可能被发现。
+    ///
+    /// - Note: 已下线的兼容列（`SettingsProfileSchema.retiredNames`）**刻意不在这里重置**：
+    ///   它们没有任何读取方，写回默认值既不可观测，也会让「重置项 ↔ 可调项」
+    ///   的一一对应关系重新变糊。它们的值从此冻结。
     ///
     /// - Note: 就地写回而不是「删掉重建一行」：`MainViewController.cachedSettings`
     ///   持有本实例，对象一旦被删除，后续再访问其属性会触发 SwiftData 的
@@ -335,13 +396,8 @@ extension AppSettings {
         // 1. 阅读体验 - 文字排版
         resetTypographyToDefaults()
 
-        // 1. 阅读体验 - 主题与色彩
-        currentTheme          = "default"
-        customBackgroundColor = "#FFFFFF"
-        customTextColor       = "#000000"
-        customLinkColor       = "#007AFF"
-        customSelectionColor  = "#FFD700"
-        followSystemAppearance = true
+        // 1. 阅读体验 - 主题与色彩（旧主题 / 旧外观字段已下线，不重置）
+        appAppearanceMode = AppAppearanceMode.system.rawValue
 
         // 1. 阅读体验 - 阅读背景扩展
         readingBackgroundMode        = ReadingBackgroundDefaults.mode.rawValue
@@ -353,28 +409,26 @@ extension AppSettings {
         volumeKeysTurn      = false
 
         // 1. 阅读体验 - 阅读辅助（页码在底部偏中、整书口径；标题默认不显示）
-        showPageNumber       = true
-        pageNumberPosition   = "bottom center"
-        pageNumberFormat     = "book"
-        showChapterTitle     = false
-        chapterTitlePosition = "top center"
-        autoHideToolbar      = true
-        toolbarHideDelay     = 3.0
-        keepScreenOn         = true
+        showPageNumber        = true
+        pageNumberPosition    = "bottom center"
+        pageNumberFormat      = "book"
+        showChapterTitle      = false
+        chapterTitlePosition  = "top center"
+        autoHideToolbar       = true
+        toolbarHideDelay      = 3.0
+        keepScreenOn          = true
+        restoreReaderOnLaunch = false
 
-        // 2. 书库管理 - 视图与组织
-        libraryViewMode   = "grid"
-        listViewStyle     = "standard"
+        // 2. 书库管理 - 视图与组织（显示方式已下线，只剩排序）
         sortBy            = "dateAddedNew"
 
         // 2. 书库管理 - 导入与格式
         duplicateHandling = "skip"
 
-        // 2. 书库管理 - 存储管理
-        storageLocation   = "local"
+        // 2. 书库管理 - 存储管理（storageLocation 已下线）
         cacheSizeLimit    = 500
-        preloadPages      = 5
-        imageCacheQuality = "standard"
+        preloadPages      = AppSettings.defaultPreloadPages
+        imageCacheQuality = ImageCacheQuality.standard.rawValue
         autoCleanCache    = true
 
         // 3. 笔记与标注
@@ -386,13 +440,10 @@ extension AppSettings {
         noteIndicatorStyle     = "bar"
         showNoteCount          = true
 
-        // 10. 系统设置
-        appLanguage    = "system"
-        dateFormat     = "system"
+        // 10. 系统设置（appLanguage / dateFormat / developerMode 已下线）
         hapticFeedback = true
-        developerMode  = false
 
-        // 个性化 - App 外观扩展
+        // 个性化 - App 外观扩展（三个 _Dark 变体已下线）
         appTintColorHex               = "#6B7280"
         appBackgroundMode             = "image"
         appBackgroundColorHex         = "#242424"
@@ -400,10 +451,6 @@ extension AppSettings {
         appBackgroundGradientEndHex   = "#E2E9F7"
         appBackgroundImageSource      = "AppBG.jpg"
         maxImageCacheCount            = 5
-
-        appBackgroundColorHex_Dark         = "#242424"
-        appBackgroundGradientStartHex_Dark = "#F8FAFF"
-        appBackgroundGradientEndHex_Dark   = "#E2E9F7"
     }
 }
 

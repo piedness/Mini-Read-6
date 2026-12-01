@@ -239,12 +239,22 @@ nonisolated struct ReadingStatsCurrentBook: Sendable {
 nonisolated struct ReadingStatsOverview: Sendable {
     let todaySeconds: Int
     let weekSeconds: Int
+    /// 本周日均：`weekSeconds` ÷ 本周**已过去**的天数（今天算一天）。
+    ///
+    /// 首页「WEEK」卡此前配的是「30d avg」——数字来自另一个窗口，和卡片标签
+    /// 说的不是同一件事。日均口径收进引擎后，卡片只需展示，不再自己算。
+    let weekAverageSeconds: Int
     let totalSeconds: Int
     let currentStreak: Int
     let longestStreak: Int
     let activeDays: Int
     let firstSession: Date?
     let recentDays: [ReadingStatsDay]
+    /// 最近 84 天（含今天）的逐日时长，供个人页热力图直接用。
+    ///
+    /// 个人页原先自己按天扫一遍 session；同一件事在引擎里已经算过
+    /// （`daySeconds` 就是按本地日边界切分的结果），再算一遍只会让两处漂移。
+    let heatmapDays: [ReadingStatsDay]
     let currentBook: ReadingStatsCurrentBook?
     let finishedBooks: Int
     let startedBooks: Int
@@ -326,6 +336,11 @@ nonisolated struct ReadingStatsInsights: Sendable {
     let completionRate: Double?
     let bookmarksInRange: Int
     let bookmarksTotal: Int
+    /// 累计读完的章节数（不限窗口）。
+    ///
+    /// 个人页的「已读章节」是累计值；`chaptersInRange` 只统计当前窗口，
+    /// 两者混用会让同一张卡在不同页面显示不同数字。
+    let chaptersReadTotal: Int
     /// 每小时书签数——比「书签总数」更能反映精读程度。
     let bookmarkDensity: Double?
     let chaptersInRange: Int
@@ -439,13 +454,23 @@ nonisolated enum ReadingStatsEngine {
         let todaySeconds = daySeconds[todayStart] ?? 0
 
         var weekSeconds = 0
+        // 本周已过去的天数（今天算一天）。日均的分母是它，不是 7——
+        // 周一早上把「本周 30 分」摊到 7 天，会得到一个没人能对上账的 4 分。
+        var weekElapsedDays = 1
         if let week = calendar.dateInterval(of: .weekOfYear, for: now) {
             for (day, seconds) in daySeconds where day >= week.start && day < week.end {
                 weekSeconds += seconds
             }
+            let elapsed = (calendar.dateComponents(
+                [.day],
+                from: week.start,
+                to: min(now, week.end)
+            ).day ?? 0) + 1
+            weekElapsedDays = max(1, elapsed)
         } else {
             weekSeconds = todaySeconds
         }
+        let weekAverageSeconds = weekSeconds / weekElapsedDays
 
         let totalSeconds = daySeconds.values.reduce(0, +)
         let streak = currentStreak(activeDays: activeDays, today: todayStart, calendar: calendar)
@@ -456,6 +481,16 @@ nonisolated enum ReadingStatsEngine {
         for offset in stride(from: 13, through: 0, by: -1) {
             guard let day = calendar.date(byAdding: .day, value: -offset, to: todayStart) else { continue }
             recentDays.append(
+                ReadingStatsDay(date: day, seconds: daySeconds[day] ?? 0, isToday: offset == 0)
+            )
+        }
+
+        // 个人页热力图：84 天（12 周），与卡片标题「最近 84 天」一致。
+        var heatmapDays: [ReadingStatsDay] = []
+        heatmapDays.reserveCapacity(84)
+        for offset in stride(from: 83, through: 0, by: -1) {
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: todayStart) else { continue }
+            heatmapDays.append(
                 ReadingStatsDay(date: day, seconds: daySeconds[day] ?? 0, isToday: offset == 0)
             )
         }
@@ -604,6 +639,7 @@ nonisolated enum ReadingStatsEngine {
             completionRate: startedBooks > 0 ? Double(finishedBooks) / Double(startedBooks) : nil,
             bookmarksInRange: bookmarksInRange,
             bookmarksTotal: input.bookmarkDates.count,
+            chaptersReadTotal: input.chapterReadDates.count,
             bookmarkDensity: hours >= 1 ? Double(bookmarksInRange) / hours : nil,
             chaptersInRange: chaptersInRange,
             chapterPace: hours >= 1 ? Double(chaptersInRange) / hours : nil,
@@ -615,12 +651,14 @@ nonisolated enum ReadingStatsEngine {
         let overview = ReadingStatsOverview(
             todaySeconds: todaySeconds,
             weekSeconds: weekSeconds,
+            weekAverageSeconds: weekAverageSeconds,
             totalSeconds: totalSeconds,
             currentStreak: streak,
             longestStreak: longestStreak,
             activeDays: activeDays.count,
             firstSession: firstSessionStart,
             recentDays: recentDays,
+            heatmapDays: heatmapDays,
             currentBook: currentBook,
             finishedBooks: finishedBooks,
             startedBooks: startedBooks,

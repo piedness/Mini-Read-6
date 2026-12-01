@@ -34,6 +34,47 @@ enum StorageCleaner {
         PaginationCache.shared.purgeDisk()
     }
 
+    // MARK: - 启动时自动清理
+
+    /// 启动时按用户阈值检查分页缓存，超限就清掉。
+    ///
+    /// 为什么放在启动而不是只放在「存储管理」页：`autoCleanCache` /
+    /// `cacheSizeLimit` 若只在那一页扫描时才生效，等于承诺了一个用户
+    /// 平时根本触发不到的行为。分页缓存是可重建资产（删掉只会让下次翻页
+    /// 重新排版），在后台静默清理符合 Caches 目录的系统约定。
+    ///
+    /// - Parameters:
+    ///   - limitMB: `AppSettings.cacheSizeLimit`，按 1 MB = 1,000,000 字节
+    ///     折算——与存储管理页的显示口径一致。
+    ///   - enabled: `AppSettings.autoCleanCache`。
+    ///
+    /// 不同步等待结果：启动路径上不能为一次可选的清理阻塞首帧。
+    static func autoCleanPaginationCacheIfNeeded(limitMB: Int, enabled: Bool) {
+        guard enabled, limitMB > 0 else { return }
+        let limit = Int64(limitMB) * 1_000_000
+        // 路径在主线程取好再进后台：`StoragePath` 的访问器是主 actor 隔离的，
+        // 而体积扫描（`StorageAnalyzer.directorySize`）已标 nonisolated，只碰 FileManager。
+        let cacheDirectory = StoragePath.paginationCache
+
+        DispatchQueue.global(qos: .utility).async {
+            // 不跳过隐藏文件：purgeDisk 是整目录清空，统计口径必须与清理一致。
+            let bytes = StorageAnalyzer.directorySize(
+                cacheDirectory,
+                skippingHiddenFiles: false
+            )
+            guard bytes > limit else { return }
+
+            // 清盘走 `invalidateAll()`：它先清内存层，再把磁盘删除派发到后台，
+            // 与阅读器 `save` 共用同一道代次锁——不在启动路径上另开一条删除链路。
+            DispatchQueue.main.async {
+                PaginationCache.shared.invalidateAll()
+            }
+            #if DEBUG
+            print("🧹 启动自动清理分页缓存：超限 \(bytes) 字节（上限 \(limitMB) MB）")
+            #endif
+        }
+    }
+
     // MARK: - 孤儿文件
 
     /// 删除孤儿项，返回释放的字节数。

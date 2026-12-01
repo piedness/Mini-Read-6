@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 
 // MARK: - 扉页（封面 + 书名 + 作者）
 
@@ -33,6 +33,9 @@ final class CoverPageViewController: UIViewController {
     private let bookTitle: String
     private let bookAuthor: String
     private let coverImageURL: URL?
+    /// 与正文共用同一批排版的系统字号倍率：扉页是阅读面的一部分，
+    /// 正文放大后书名/作者还停在原尺寸会像另一本书。
+    private let typeScale: CGFloat
 
     private weak var coverImageView: UIImageView?
     private weak var titleLabel: UILabel?
@@ -43,12 +46,14 @@ final class CoverPageViewController: UIViewController {
     init(background: ReadingBackground,
          settings: AppSettings,
          margins: ReaderMargins,
+         typeScale: CGFloat = 1,
          title: String,
          author: String,
          coverImageURL: URL?) {
         self.background    = background
         self.settings      = settings
         self.margins       = margins
+        self.typeScale     = typeScale
         self.bookTitle     = title
         self.bookAuthor    = author
         self.coverImageURL = coverImageURL
@@ -123,11 +128,18 @@ final class CoverPageViewController: UIViewController {
         let trimmedTitle = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAuthor = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // 正文字号（已按系统档位缩放）。书名/作者都在它之上分层，
+        // 再统一收在正文字号上界：AX5 下 1.8 倍会直接把书名顶出页面。
+        let bodySize = ReaderTypeScale.effectiveFontSize(
+            base: settings.fontSize,
+            scale: typeScale
+        )
+
         if !trimmedTitle.isEmpty {
             titleLabel = makeLabel(
                 text: trimmedTitle,
                 // 无封面时书名放大到 1.8 倍（纯文字扉页）；有封面时 1.3 倍
-                size: CGFloat(settings.fontSize) * (hasCoverImage ? 1.3 : 1.8),
+                size: min(bodySize * (hasCoverImage ? 1.3 : 1.8), ReaderTypeScale.maximumFontSize),
                 bold: true,
                 color: background.textTone.inkColor
             )
@@ -135,7 +147,7 @@ final class CoverPageViewController: UIViewController {
         if !trimmedAuthor.isEmpty {
             authorLabel = makeLabel(
                 text: trimmedAuthor,
-                size: CGFloat(settings.fontSize),
+                size: bodySize,
                 bold: false,
                 color: background.textTone.secondaryInkColor
             )
@@ -167,7 +179,7 @@ final class CoverPageViewController: UIViewController {
             NSLayoutConstraint.activate([
                 author.topAnchor.constraint(
                     equalTo: titleLabel?.bottomAnchor ?? view.topAnchor,
-                    constant: titleLabel != nil ? CGFloat(settings.fontSize) * 0.6 : titleTopConstant
+                    constant: titleLabel != nil ? bodySize * 0.6 : titleTopConstant
                 ),
                 author.centerXAnchor.constraint(equalTo: view.centerXAnchor),
                 author.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 1.0,

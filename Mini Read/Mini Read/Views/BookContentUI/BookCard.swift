@@ -7,7 +7,7 @@
 
 import SwiftUI
 import SwiftData
-import UIKit
+internal import UIKit
 import Photos
 
 

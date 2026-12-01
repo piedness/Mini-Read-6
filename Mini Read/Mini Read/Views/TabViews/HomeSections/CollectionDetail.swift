@@ -16,8 +16,9 @@ import SwiftData
 /// 改名 / 删除 / 换封面走货架卡片的 contextMenu；添加成员走书库卡片，
 /// 移除当前成员走书籍行尾菜单，不影响书库中的原书。
 ///
-/// 点行从封面 zoom 进阅读器：`matchedTransitionSource` 挂在封面上，
-/// `navigationTransition(.zoom)` 挂在阅读页，与书库卡片同一套转场语汇。
+/// 点行从封面 zoom 进阅读器：`matchedTransitionSource` 挂在封面**画面**上
+/// （见 `CoverThumbnailView.artwork(_:)`），`navigationTransition(.zoom)` 挂在
+/// 阅读页，与书库卡片同一套转场语汇。
 /// 两种呈现都有显式关闭按钮；FlipTransition 分支也可点卡片外遮罩关闭。
 struct CollectionDetailView: View {
 
@@ -85,7 +86,7 @@ struct CollectionDetailView: View {
             BookContentView(book: book, modelContext: modelContext)
                 // 与书库卡片同一套 zoom 语汇：从这一行的封面长到阅读页，
                 // 而不是从屏幕底部推上来一个与上下文无关的阅读器。
-                .navigationTransition(.zoom(sourceID: book.persistentModelID, in: readerZoom))
+                .navigationTransition(.zoom(sourceID: zoomID(for: book), in: readerZoom))
         }
     }
 
@@ -148,8 +149,9 @@ struct CollectionDetailView: View {
 
     /// 一行书：封面 + 书名，整行可点。
     ///
-    /// `matchedTransitionSource` 挂在**封面**上而不是行上：点行任意位置都能打开，
-    /// 但 zoom 永远从封面出发——封面才是用户眼里「这本书的脸」。
+    /// 点行任意位置都能打开，但 zoom 永远从封面出发——封面才是用户眼里
+    /// 「这本书的脸」。源挂在封面的**画面层**上、不是挂在行上，也不挂在
+    /// 缩略图的整格上：后者含 2pt 内边距，会让源矩形比可见封面大一圈。
     private func row(_ book: bookItem) -> some View {
         // 打开书籍与行尾菜单必须是兄弟控件：嵌套 Button/Menu 会争抢同一次点击。
         HStack(spacing: 4) {
@@ -160,13 +162,15 @@ struct CollectionDetailView: View {
                     CoverThumbnailView(
                         url: book.coverImageURLs.first,
                         size: Self.coverSize,
-                        cornerRadius: 5
+                        cornerRadius: 5,
+                        // 转场源交给缩略图挂在**画面**上（见 `CoverThumbnailView.artwork(_:)`），
+                        // 不再挂在这一整格上：整格含 2pt 内边距，源矩形会比可见封面
+                        // 大一圈，zoom 全程错位。
+                        zoomSource: CoverTransitionSource(
+                            id: zoomID(for: book),
+                            namespace: readerZoom
+                        )
                     )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    }
-                    .matchedTransitionSource(id: book.persistentModelID, in: readerZoom)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(book.bookTitle)
@@ -250,6 +254,16 @@ struct CollectionDetailView: View {
     private func open(_ book: bookItem) {
         guard hasTransitionSettled else { return }
         readingBook = book
+    }
+
+    /// 转场源与目的地必须用**同一个** id 值。
+    ///
+    /// 两侧都包成 `AnyHashable`：缩略图层不认识 SwiftData 的
+    /// `PersistentIdentifier`（见 `CoverTransitionSource`），而 SwiftUI 是按
+    /// `AnyHashable` 匹配 source / destination 的。同一基础类型包一层，
+    /// 相等性与哈希都不变。
+    private func zoomID(for book: bookItem) -> AnyHashable {
+        AnyHashable(book.persistentModelID)
     }
 
     private func remove(_ book: bookItem) {

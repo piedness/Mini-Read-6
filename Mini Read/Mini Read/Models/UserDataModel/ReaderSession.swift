@@ -22,6 +22,10 @@ import Foundation
 /// - **读者主动关闭**时按书键清除；
 /// - 冷启动时外壳（`TabsView`）用它把书找回来，恢复阅读界面。
 ///
+/// 这条恢复行为受「阅读体验 → 辅助功能 → 启动恢复 → 启动时回到上次阅读」
+/// 控制（`AppSettings.restoreReaderOnLaunch`，默认关闭）。开关只决定**要不要恢复**，
+/// 记键动作照常发生——这样读者在阅读中途打开开关，下一次冷启动就能生效。
+///
 /// ## 为什么清键挂在「主动关闭」而不是 `onDisappear`
 /// `onDisappear` 分不清「读者关掉了阅读器」和「阅读器所在的子树被拆掉了」
 /// （尺寸类切换、场景重连、进程退出）。用它清键，后者会把恢复线索一起抹掉，
@@ -54,8 +58,15 @@ enum ReaderSessionStore {
         UserDefaults.standard.removeObject(forKey: storageKey)
     }
 
-    /// 书已经不在库里（被删 / 目录被清理）：丢弃陈旧键，
-    /// 别让它每次启动都白查一遍。
+    /// 丢弃这条恢复线索。以下情形共用：
+    ///
+    /// - 书已经不在库里（被删 / 目录被清理）；
+    /// - 读者关掉了「启动时回到上次阅读」（见 `AppSettings.restoreReaderOnLaunch`，
+    ///   入口在「阅读体验 → 辅助功能 → 启动恢复」，默认关闭）。
+    ///
+    /// 第二种情形同样要丢：键只为「冷启动把阅读器接回来」而存在，功能关掉后
+    /// 留着它没有意义，反而会在读者某天重新打开开关时，把很久以前的会话
+    /// 突然拽出来。**阅读位置不受影响**——那是 `PageProgress` 的职责。
     static func clearStale() {
         UserDefaults.standard.removeObject(forKey: storageKey)
     }

@@ -137,13 +137,8 @@ enum SettingsProfileSchema {
         field("textAlignment", \.textAlignment),
         field("firstLineIndent", \.firstLineIndent),
 
-        // 1. 阅读体验 - 主题与色彩
-        field("currentTheme", \.currentTheme),
-        field("customBackgroundColor", \.customBackgroundColor),
-        field("customTextColor", \.customTextColor),
-        field("customLinkColor", \.customLinkColor),
-        field("customSelectionColor", \.customSelectionColor),
-        field("followSystemAppearance", \.followSystemAppearance),
+        // 1. 阅读体验 - 主题与色彩（旧主题 / 自定义色 / 旧外观字段已下线）
+        field("appAppearanceMode", \.appAppearanceMode),
 
         // 1. 阅读体验 - 阅读背景扩展
         field("readingBackgroundMode", \.readingBackgroundMode),
@@ -163,17 +158,15 @@ enum SettingsProfileSchema {
         field("autoHideToolbar", \.autoHideToolbar),
         field("toolbarHideDelay", \.toolbarHideDelay),
         field("keepScreenOn", \.keepScreenOn),
+        field("restoreReaderOnLaunch", \.restoreReaderOnLaunch),
 
-        // 2. 书库管理 - 视图与组织
-        field("libraryViewMode", \.libraryViewMode),
-        field("listViewStyle", \.listViewStyle),
+        // 2. 书库管理 - 视图与组织（显示方式已下线，只保留排序）
         field("sortBy", \.sortBy),
 
         // 2. 书库管理 - 导入与格式
         field("duplicateHandling", \.duplicateHandling),
 
         // 2. 书库管理 - 存储管理
-        field("storageLocation", \.storageLocation),
         field("cacheSizeLimit", \.cacheSizeLimit),
         field("preloadPages", \.preloadPages),
         field("imageCacheQuality", \.imageCacheQuality),
@@ -188,13 +181,10 @@ enum SettingsProfileSchema {
         field("noteIndicatorStyle", \.noteIndicatorStyle),
         field("showNoteCount", \.showNoteCount),
 
-        // 10. 系统设置
-        field("appLanguage", \.appLanguage),
-        field("dateFormat", \.dateFormat),
+        // 10. 系统设置（语言 / 日期格式 / 开发者模式已下线）
         field("hapticFeedback", \.hapticFeedback),
-        field("developerMode", \.developerMode),
 
-        // 个性化 - App 外观扩展
+        // 个性化 - App 外观扩展（三个 _Dark 变体已下线）
         field("appTintColorHex", \.appTintColorHex),
         field("appBackgroundMode", \.appBackgroundMode),
         field("appBackgroundColorHex", \.appBackgroundColorHex),
@@ -202,9 +192,39 @@ enum SettingsProfileSchema {
         field("appBackgroundGradientEndHex", \.appBackgroundGradientEndHex),
         field("appBackgroundImageSource", \.appBackgroundImageSource),
         field("maxImageCacheCount", \.maxImageCacheCount),
-        field("appBackgroundColorHex_Dark", \.appBackgroundColorHex_Dark),
-        field("appBackgroundGradientStartHex_Dark", \.appBackgroundGradientStartHex_Dark),
-        field("appBackgroundGradientEndHex_Dark", \.appBackgroundGradientEndHex_Dark),
+    ]
+
+    /// 已下线的设置项。
+    ///
+    /// 这些属性仍声明在 `AppSettings` 里——直接删列会改变已发布 store 的形状，
+    /// 与全局约束「不要直接删字段或改类型」冲突（要删列必须走 StoreSchemaV3 +
+    /// 旧版本冻结副本的完整流程）。但它们**不再读写**：
+    /// 设置页没有控件、`resetToDefaults()` 不碰、配置文件不导出、导入时被忽略。
+    ///
+    /// 与 `fields` 的关系是严格互斥：DEBUG 守卫把「模型里有、表里没有」的属性
+    /// 减去本集合后再报错，漏加一项仍会被点名。
+    static let retiredNames: Set<String> = [
+        // 旧主题与自定义色：纸面 / 墨色统一由 ReadingBackground 决定
+        "currentTheme",
+        "customBackgroundColor",
+        "customTextColor",
+        "customLinkColor",
+        "customSelectionColor",
+        // 旧外观布尔：被三态 appAppearanceMode 取代（导入时折算，见 filterKnown）
+        "followSystemAppearance",
+        // 书架显示方式：书架始终是自适应网格
+        "libraryViewMode",
+        "listViewStyle",
+        // 存储位置：存储管理页展示真实路径，无需偏好
+        "storageLocation",
+        // 语言 / 日期 / 开发者模式：无本地化资源、无消费方、无打开入口
+        "appLanguage",
+        "dateFormat",
+        "developerMode",
+        // 强制深色时代的三份备用色
+        "appBackgroundColorHex_Dark",
+        "appBackgroundGradientStartHex_Dark",
+        "appBackgroundGradientEndHex_Dark",
     ]
 
     /// 已知属性名集合（导入时过滤未知键用）。
@@ -249,6 +269,10 @@ enum SettingsProfileSchema {
     /// 开发期守卫：`AppSettings` 新增了持久化属性、但没同步进 `fields` 时，
     /// 在控制台把名字列出来。依据是 SwiftData `Schema` 反射出的属性逻辑名
     /// （与属性声明一一对应），不依赖任何手工维护的第二份清单。
+    ///
+    /// 已下线但保留为兼容列的属性登记在 `retiredNames` 里，会先从「缺失」集合
+    /// 中扣除；如果 `retiredNames` 里出现了模型上不存在的名字（改名或删列后
+    /// 忘了同步），同样会点名——两张清单因此不会各自腐烂。
     static func warnIfFieldsOutOfSync() {
         guard !didRunFieldCheck else { return }
         didRunFieldCheck = true
@@ -257,13 +281,24 @@ enum SettingsProfileSchema {
         let declared = Set(entity.properties.map(\.name))
         let covered = Set(fields.map(\.name))
 
-        let missing = declared.subtracting(covered).sorted()
+        let missing = declared.subtracting(covered).subtracting(retiredNames).sorted()
         let stale = covered.subtracting(declared).sorted()
+        let unknownRetired = retiredNames.subtracting(declared).sorted()
         if !missing.isEmpty {
             print("⚠️ SettingsProfile 漏掉的 AppSettings 属性：\(missing.joined(separator: ", "))")
         }
         if !stale.isEmpty {
             print("⚠️ SettingsProfile 里存在 AppSettings 没有的属性：\(stale.joined(separator: ", "))")
+        }
+        if !unknownRetired.isEmpty {
+            print("⚠️ SettingsProfile.retiredNames 里存在 AppSettings 没有的属性：\(unknownRetired.joined(separator: ", "))")
+        }
+
+        // 两张清单必须互斥：同一个名字既在字段表又在退休表里，会让
+        // 「这项到底生效吗」在代码层面就没有答案。
+        let overlap = covered.intersection(retiredNames).sorted()
+        if !overlap.isEmpty {
+            print("⚠️ SettingsProfile.fields 与 retiredNames 重叠：\(overlap.joined(separator: ", "))")
         }
     }
 
@@ -484,10 +519,24 @@ enum SettingsProfileStore {
         try data.write(to: fileURL(for: profile.id), options: .atomic)
     }
 
-    /// 只保留字段表认识的键。未知键在套用时本来就会被忽略，
-    /// 提前滤掉让「N 项设置」这个数字说真话。
+    /// 只保留字段表认识的键，并把已下线的旧键折算成现行键。
+    ///
+    /// 未知键在套用时本来就会被忽略，提前滤掉让「N 项设置」这个数字说真话。
     private static func filterKnown(_ values: [String: SettingsProfileValue]) -> [String: SettingsProfileValue] {
-        values.filter { SettingsProfileSchema.knownNames.contains($0.key) }
+        var migrated = values
+
+        // P1-2：旧外观布尔 → 三态外观。
+        // 旧字段为 true 时是「跟随系统」；为 false 时，强制深色时代的实际外观
+        // 就是深色，因此折算为 dark（而不是悄悄回到跟随系统）。
+        // 新键已存在时以新键为准——同一份文件里两个键并存说明是手写的，尊重更明确的那个。
+        if migrated["appAppearanceMode"] == nil,
+           case .bool(let followSystem)? = values["followSystemAppearance"] {
+            migrated["appAppearanceMode"] = .string(
+                (followSystem ? AppAppearanceMode.system : .dark).rawValue
+            )
+        }
+
+        return migrated.filter { SettingsProfileSchema.knownNames.contains($0.key) }
     }
 
     /// 名字统一口径：去首尾空白；空名用兜底名；截到 40 字符（列表一行放得下）。

@@ -10,7 +10,7 @@
 //  不存在"另算一遍坐标"的可能。
 //
 
-import UIKit
+internal import UIKit
 
 // MARK: - 绘制参数
 //

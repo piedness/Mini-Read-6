@@ -93,6 +93,8 @@ final class BackgroundImageHistory: ObservableObject {
 struct CustomizeSettingsView: View {
     @Bindable var settings: AppSettings
 
+    @Environment(\.modelContext) private var modelContext
+
     // BUG #7 修复：单例应使用 @ObservedObject 而非 @StateObject
     // @StateObject 会在 View 重建时重新创建，与单例语义冲突
     @ObservedObject private var imageHistory = BackgroundImageHistory.shared
@@ -100,14 +102,44 @@ struct CustomizeSettingsView: View {
     @State private var showPhotoPicker = false
     @State private var isSavingImage = false
 
-    @AppStorage("bgImageCacheLimit") private var cacheLimit: Int = 5
-    
+    /// 「保留历史图片」的可选范围。与 `SettingsWiringMigration` 的范围一致。
+    private static let historyLimitRange = 3...20
+
+    /// 历史图片保留张数。
+    ///
+    /// P1-1 之前这里是一个独立的 `@AppStorage("bgImageCacheLimit")`，
+    /// 与 `AppSettings.maxImageCacheCount` 并存但互不相干；现在合并到设置字段，
+    /// 旧键由 `SettingsWiringMigration` 一次性迁入后删除。
+    private var historyLimit: Int {
+        min(max(settings.maxImageCacheCount, Self.historyLimitRange.lowerBound),
+            Self.historyLimitRange.upperBound)
+    }
+
     @Environment(\.colorScheme) var colorScheme
 
     // MARK: - Body
 
     var body: some View {
         List {
+
+            // ── 外观 ──────────────────────────────────────────────────────
+            //
+            // P1-2 之前这里只有一个从未生效的 `followSystemAppearance`，
+            // 而根视图写死强制深色；现在三态真正接到根视图的 preferredColorScheme。
+            Section {
+                Picker("外观", selection: appAppearanceBinding) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("App 外观")
+                .accessibilityHint("跟随系统，或固定为浅色 / 深色")
+            } header: {
+                Text("外观")
+            } footer: {
+                Text("只作用于首页、书库与设置。阅读器的纸面与字色由「阅读背景」单独决定。")
+            }
 
             // ── Tint Color ────────────────────────────────────────────────
             Section {
@@ -130,8 +162,12 @@ struct CustomizeSettingsView: View {
         .modifier(CustomListModifier(title: "个性化"))
         .tint(Color(hex: settings.appTintColorHex) ?? .accentColor)
         .onAppear {
-            // BUG #2 修复：load 时传入 cacheLimit，启动即裁剪
-            imageHistory.load(limit: cacheLimit)
+            // P1-1 之前 load 时传入的是 UserDefaults 里的 cacheLimit；
+            // 现在统一取设置字段，顺带把越界存量值归位（否则 Stepper 会显示 0 张）。
+            if settings.maxImageCacheCount != historyLimit {
+                settings.maxImageCacheCount = historyLimit
+            }
+            imageHistory.load(limit: historyLimit)
         }
     }
 
@@ -265,41 +301,73 @@ struct CustomizeSettingsView: View {
         HStack {
             Label("保留历史图片", systemImage: "tray.2")
             Spacer()
-            // BUG #3 修复：Stepper 尾部闭包是 onEditingChanged（手指抬起/落下触发），
-            // 不是每次 +/- 值变化时触发，改用 .onChange(of: cacheLimit) 确保每次变化都响应
-            Stepper("\(cacheLimit) 张", value: $cacheLimit, in: 3...20)
+            // Stepper 的尾部闭包是 onEditingChanged（手指抬起/落下触发），
+            // 不是每次 +/- 值变化时触发，改用 .onChange 确保每次变化都响应。
+            Stepper("\(historyLimit) 张", value: historyLimitBinding, in: Self.historyLimitRange)
                 .fixedSize()
-                .onChange(of: cacheLimit) { _, newLimit in
-                    imageHistory.applyLimit(newLimit)
-                    let src = settings.appBackgroundImageSource
-                    if !src.isEmpty, !imageHistory.filenames.contains(src) {
-                        settings.appBackgroundImageSource = imageHistory.filenames.first ?? ""
-                    }
-                }
         }
     }
 
     // MARK: - 重置背景
 
+    /// 按当前外观恢复一套内置背景，并切回纯色。
+    ///
+    /// 旧实现从 `appBackground*_Dark` 三个字段复制；那三个字段没有任何 UI、
+    /// 值也停留在强制深色时代的混合搭配（深底 + 亮渐变），P1-1 已把它们
+    /// 连同「深色另存一份」的思路一起下线。这里直接给两套可读的内置值。
     private func resetBackground() {
+        let defaults: (color: String, gradientStart: String, gradientEnd: String)
+        if colorScheme == .light {
+            defaults = ("#FBFBF5", "#F8FAFF", "#E2E9F7")
+        } else {
+            defaults = ("#1C1C1E", "#1C1C1E", "#2C2C2E")
+        }
+
         withAnimation {
-            if colorScheme == .light{
-                settings.appBackgroundColorHex = "#FBFBF5"
-                settings.appBackgroundGradientStartHex = "#F8FAFF"
-                settings.appBackgroundGradientEndHex = "#E2E9F7"
-            }else{
-                settings.appBackgroundColorHex = settings.appBackgroundColorHex_Dark
-                settings.appBackgroundGradientStartHex = settings.appBackgroundGradientStartHex_Dark
-                settings.appBackgroundGradientEndHex = settings.appBackgroundGradientEndHex_Dark
-            }
-            
-            
-            settings.appBackgroundMode = "color"
-            settings.appBackgroundImageSource = ""
+            settings.appBackgroundColorHex         = defaults.color
+            settings.appBackgroundGradientStartHex = defaults.gradientStart
+            settings.appBackgroundGradientEndHex   = defaults.gradientEnd
+            settings.appBackgroundMode             = "color"
+            settings.appBackgroundImageSource      = ""
         }
     }
 
     // MARK: - Color Binding
+
+    /// 保留张数：写设置的同时立刻裁剪磁盘上的历史图，
+    /// 并保证当前选中的背景图仍留在历史里（否则屏幕上会变成占位色）。
+    private var historyLimitBinding: Binding<Int> {
+        Binding(
+            get: { historyLimit },
+            set: { newValue in
+                let clamped = min(max(newValue, Self.historyLimitRange.lowerBound),
+                                  Self.historyLimitRange.upperBound)
+                settings.maxImageCacheCount = clamped
+                imageHistory.applyLimit(clamped)
+
+                let src = settings.appBackgroundImageSource
+                if !src.isEmpty, !imageHistory.filenames.contains(src) {
+                    settings.appBackgroundImageSource = imageHistory.filenames.first ?? ""
+                }
+            }
+        )
+    }
+
+    // MARK: - 外观
+
+    /// 外观三态：写字段即生效（根视图观察 `AppSettings`），
+    /// 与排版无关，因此**不广播** `.appSettingsDidChange`——那会让阅读器白重排一次。
+    private var appAppearanceBinding: Binding<AppAppearanceMode> {
+        Binding(
+            get: { settings.appAppearance },
+            set: { mode in
+                guard settings.appAppearanceMode != mode.rawValue else { return }
+                settings.appAppearanceMode = mode.rawValue
+                try? modelContext.save()
+                triggerHaptic(.light)
+            }
+        )
+    }
 
     private func colorBinding(_ hex: Binding<String>) -> Binding<Color> {
         return Binding<Color>(
@@ -334,7 +402,7 @@ struct CustomizeSettingsView: View {
                 }
 
                 await MainActor.run {
-                    imageHistory.add(filename: filename, limit: cacheLimit)
+                    imageHistory.add(filename: filename, limit: historyLimit)
                     settings.appBackgroundImageSource = filename
                     isSavingImage = false
                 }

@@ -15,17 +15,11 @@ struct LibraryViewSettingsView: View {
     
     var body: some View {
         List {
-            // 显示方式
-            Section {
-                Picker("显示方式", selection: $settings.libraryViewMode) {
-                    Label("网格视图", systemImage: "square.grid.2x2").tag("grid")
-                    Label("封面墙", systemImage: "square.grid.3x3").tag("coverWall")
-                }
-            } header: {
-                Text("显示方式")
-            }
-            
             // 排序方式
+            //
+            // 原先这里还有一个「显示方式」（网格 / 封面墙）——书架从来没有
+            // 封面墙实现，`libraryViewMode` 也没有任何读取方。P1-1 已下线该字段，
+            // 入口一并移除；书架始终是 `BookCardFlow` 的自适应网格。
             Section {
                 Picker("排序方式", selection: $settings.sortBy) {
                     Text("最近阅读").tag("recentlyRead")

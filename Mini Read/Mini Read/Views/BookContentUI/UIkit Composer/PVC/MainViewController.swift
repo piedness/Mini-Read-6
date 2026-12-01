@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 import SwiftUI
 import SwiftData
 
@@ -48,6 +48,12 @@ struct PageViewControllerRepresentable: UIViewControllerRepresentable {
     /// 点击纸面（未命中标注）。替代原先 SwiftUI 层的 simultaneousGesture。
     var onBackgroundTap: (() -> Void)?
 
+    /// 阅读器建好 / 拆除时把搜索能力交给外壳。
+    ///
+    /// 用回调而不是把 VC 塞进 Environment：搜索索引与分页共用同一套状态
+    /// （页尺寸、当前章、排版摘要），只有阅读器自己持有才不会被复制成两份。
+    var onSearchHostReady: ((ReaderSearchHost?) -> Void)?
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator {
@@ -79,7 +85,16 @@ struct PageViewControllerRepresentable: UIViewControllerRepresentable {
         vc.onDeleteAnnotation = onDeleteAnnotation
         vc.onBackgroundTap = onBackgroundTap
         vc.updateAnnotations(annotations)
+        onSearchHostReady?(vc)
         return vc
+    }
+
+    static func dismantleUIViewController(_ uiViewController: ViewController, coordinator: Coordinator) {
+        // 阅读器已经离场：外壳手里的搜索宿主必须失效，否则面板关不掉的
+        // 回调会把关键词继续送进一台已拆掉的阅读器（并拉起一次全文索引）。
+        uiViewController.onSearchIndexUpdated = nil
+        uiViewController.cancelSearchIndexing()
+        uiViewController.clearSearchHighlight()
     }
 
     func updateUIViewController(_ uiViewController: ViewController, context: Context) {
@@ -129,7 +144,8 @@ struct PageViewControllerRepresentable: UIViewControllerRepresentable {
             uiViewController.navigateTo(
                 src: request.src,
                 anchorID: request.anchorID,
-                characterOffset: request.characterOffset
+                characterOffset: request.characterOffset,
+                highlightLength: request.searchHighlightLength
             )
         } else if coord.lastSrc != currentSrc {
             coord.lastSrc = currentSrc
@@ -175,7 +191,14 @@ final class ViewController: UIViewController,
     /// 翻页/预载/索引都绕开特例逻辑。
     private var frontMatterSrc: String?
 
-    private let pageCache = ChapterLRUCache(capacity: 5)
+    /// 已排版章节的 VC 缓存。
+    ///
+    /// 容量由 `preloadPages` 推导（见 `ReaderPrefetchWindow.cacheCapacity`）：
+    /// 预取窗口若大于容量，刚预取的章会被 LRU 立刻淘汰，等于白算。
+    /// 设置行在 init 之后才可读，因此用 lazy：首次访问时 `modelContext` 已就绪。
+    private lazy var pageCache = ChapterLRUCache(
+        capacity: ReaderPrefetchWindow.cacheCapacity(ahead: prefetchAhead)
+    )
     private var vcIndexMap: [ObjectIdentifier: (src: String, pageArrayIndex: Int)] = [:]
     private var loadingChapters: Set<String> = []
     private var chapterLoadCompletions: [String: [(Bool) -> Void]] = [:]
@@ -188,6 +211,20 @@ final class ViewController: UIViewController,
     /// 当前分页会话的代号。设置、尺寸或阅读器重建后递增（换 UUID），
     /// 旧的异步解析/排版结果即使晚到，也不能再写入当前 pageCache。
     private var paginationGeneration = UUID()
+
+    // MARK: - 正文搜索
+
+    /// 正文搜索索引器。第一次打开搜索面板才建索引，不在开书时预扫全书。
+    private let searchIndexer = ReaderSearchIndexer()
+
+    /// 当前带搜索临时高亮的章排版（清理时用）。
+    ///
+    /// 弱引用：高亮只是"刚才跳到这儿"的提示，不该因为它的存在把整章
+    /// TextKit 排版钉在内存里。
+    private weak var searchHighlightLayout: ChapterLayout?
+
+    /// 后台索引进度回调（由外壳下发，见 `ReaderSearchHost`）。
+    var onSearchIndexUpdated: (() -> Void)?
 
     private(set) var allSrcs: [String]
     private var currentSrc: String = ""
@@ -224,6 +261,9 @@ final class ViewController: UIViewController,
     /// 首屏布局前被拦下的目录锚点（`#fragment`），与 `pendingCharacterOffset`
     /// 同寿。两者互斥：书签给偏移，目录给 id。
     private var pendingAnchorID: String?
+    /// 首屏布局前被拦下的搜索命中长度。与 `pendingCharacterOffset` 同寿：
+    /// 有偏移、有长度才点亮临时高亮。
+    private var pendingSearchHighlightLength: Int?
 
     /// 重排前的字符锚点：章 + 本页首字符在章节文本中的偏移。
     ///
@@ -232,6 +272,45 @@ final class ViewController: UIViewController,
     /// 记下当前页首字符，新 layout 就绪后由 `ChapterLayout` 反解页下标。
     /// 只活在一次 invalidate → reloadPages 之间，不是持久化数据。
     private var repaginationAnchor: (src: String, characterOffset: Int)?
+
+    /// 当前版面**实际采用**的系统字号缩放因子。
+    ///
+    /// 与 `systemTypeScale`（此刻系统档位换算出的值）刻意分开：
+    /// - 这个值是"已上屏的正文按哪个倍率排的"，用于算旧摘要、以及所有
+    ///   后续章节加载（预取/翻页/全书索引）；
+    /// - `systemTypeScale` 随时可能因读者去系统设置里调字号而变化，
+    ///   只有真正走完一次重排才把它写进这里。
+    ///
+    /// 若只留一个值，Dynamic Type 通知到达时旧摘要会被新倍率污染，
+    /// `layoutChanged` 恒为 false，正文就再也不重排了。
+    private var appliedTypeScale: CGFloat = ReaderTypeScale.factor(
+        for: UIApplication.shared.preferredContentSizeCategory
+    )
+
+    /// 此刻系统字号档位对应的缩放因子。
+    ///
+    /// 优先用视图的 trait（iPad 可为单个 App 设定文字大小，窗口级 trait 才是
+    /// 真正生效的值）；视图尚未加载时退回 App 级偏好。
+    private var systemTypeScale: CGFloat {
+        let category = viewIfLoaded?.traitCollection.preferredContentSizeCategory
+            ?? UIApplication.shared.preferredContentSizeCategory
+        return ReaderTypeScale.factor(for: category)
+    }
+
+    /// 本次排版配置的唯一构造点。
+    ///
+    /// 摘要（`stableDigest`）与真正排版必须回答同一个"用哪个系统字号"，
+    /// 否则缓存会持续错位且没有任何报错。所有加载/索引/搜索上下文都走这里。
+    private func makePaginationConfig(
+        _ settings: AppSettings,
+        typeScale: CGFloat? = nil
+    ) -> PaginationConfig {
+        PaginationConfig(
+            settings,
+            pageSize: pageSize,
+            typeScale: typeScale ?? appliedTypeScale
+        )
+    }
 
     private var isRegular: Bool
 
@@ -458,6 +537,17 @@ final class ViewController: UIViewController,
             object: nil
         )
 
+        // 系统「文字大小」（Dynamic Type）。它同样不经过 AppSettings：
+        // 读者在系统设置里把正文调大，阅读器必须在回到前台时按新倍率重排，
+        // 而不是等下一次冷启动。重排走与设置变更完全相同的作废/重建序列，
+        // 位置由 `repaginationAnchor` 的字符锚点保住（见 captureRepaginationAnchor）。
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleContentSizeCategoryChanged),
+            name: UIContentSizeCategory.didChangeNotification,
+            object: nil
+        )
+
         // 音量键翻页。挂载点是 self.view 而不是 pageVC.view：
         // 后者在字号/横竖排切换时会被 rebuildPageVC 整体拆掉重建，
         // 挂在上面的话每改一次排版，音量键就悄悄失效一次。
@@ -467,6 +557,12 @@ final class ViewController: UIViewController,
         // 这里只挂 host（赋一个弱引用，纳秒级），**不开**开关。
         // 开关在 viewDidAppear 里才置位——见 `activateVolumeKeyPagerIfNeeded`。
         volumeKeyPager.attach(to: view)
+
+        // 索引推进 → 通知外壳重跑当前关键词。挂在这里而不是 init：
+        // 闭包捕获 self，放 init 里会让 self 在初始化未完成时逃逸。
+        searchIndexer.onProgress = { [weak self] in
+            self?.onSearchIndexUpdated?()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -477,6 +573,9 @@ final class ViewController: UIViewController,
 
         if pageSize == .zero {
             pageSize = size
+            // 首屏之前系统字号可能已经变过（阅读器正在构造时读者去改了文字大小）。
+            // 此刻还没有任何分页产物，直接对齐到当前档位，不必多跑一次重排。
+            appliedTypeScale = systemTypeScale
             scheduleBookPageCountIndexing()
             handleFirstLayout()
             return
@@ -529,6 +628,7 @@ final class ViewController: UIViewController,
             self.invalidatePagination(rebuildPageController: false)
             self.reloadPages()
             self.scheduleBookPageCountIndexing()
+            self.invalidateSearchIndex()
         }
         resizeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.resizeSettleDelay, execute: work)
@@ -565,6 +665,8 @@ final class ViewController: UIViewController,
         settingsReloadWork?.cancel()
         resizeWork?.cancel()
         pageCountIndexWork?.cancel()
+        // 搜索索引的后台任务弱持有 self：阅读器释放后，它在当前章节结束
+        // 就会自行退出（`deinit` 是非隔离上下文，不能直接调主线程方法）。
     }
 
     // MARK: - External Interface
@@ -582,6 +684,8 @@ final class ViewController: UIViewController,
         frontMatterSrc = nil
         pageCountBySrc.removeAll()
         totalBookPageCount = nil
+        // 章序变了，旧索引里的章序号与阅读顺序都不再成立。
+        invalidateSearchIndex()
 
         if pageSize != .zero, !currentSrc.isEmpty {
             // 目录结构真的变了（正常只在首次打开解析完成时发生一次）：
@@ -637,6 +741,7 @@ final class ViewController: UIViewController,
         // 与 applySettingsChange 同序：当前页先重排上屏，全书索引延后。
         reloadPages()
         scheduleBookPageCountIndexing()
+        invalidateSearchIndex()
         // 跨页选中现在 iPhone / iPad 都支持。compact → regular 时补装手势
         // （viewDidLoad 那一刻如果尺寸类未就绪，这个手势可能还没装）。
         setupSelectionGesture()
@@ -660,6 +765,7 @@ final class ViewController: UIViewController,
             pendingResumeProgress = resumeProgress
             pendingCharacterOffset = nil
             pendingAnchorID = nil
+            pendingSearchHighlightLength = nil
             return
         }
 
@@ -758,17 +864,29 @@ final class ViewController: UIViewController,
     ///
     /// - 两个锚点都为 nil：章节首屏（目录项只指到文件时的既有语义，
     ///   恢复页位置在这里被显式关掉）。
-    /// - `characterOffset` 有值：跳到本章包含该字符的那一页（书签）。
+    /// - `characterOffset` 有值：跳到本章包含该字符的那一页（书签 / 搜索）。
     /// - `anchorID` 有值：把 EPUB 的 `#fragment` 解析成本章字符偏移再落页
     ///   （目录里指向小节的那些项）；解析不到退回章首。
-    func navigateTo(src: String, anchorID: String?, characterOffset: Int?) {
+    /// - `highlightLength` 有值：落页后给这段文字加**临时**高亮（搜索命中）。
+    ///   只画不存，不产生标注/书签。
+    func navigateTo(
+        src: String,
+        anchorID: String?,
+        characterOffset: Int?,
+        highlightLength: Int? = nil
+    ) {
         guard !src.isEmpty else { return }
         // 两个锚点都没有 = 目录项只指到文件：从章首开始（既有语义）。
         guard characterOffset != nil || anchorID != nil else {
             navigateToSrc(src, resumeProgress: false)
             return
         }
-        jumpTo(src: src, anchorID: anchorID, characterOffset: characterOffset)
+        jumpTo(
+            src: src,
+            anchorID: anchorID,
+            characterOffset: characterOffset,
+            highlightLength: highlightLength
+        )
     }
 
     /// 按字符锚点或目录锚点跳到某一页。
@@ -776,7 +894,12 @@ final class ViewController: UIViewController,
     /// 页码不参与传输：`ChapterLayout` 的当前分页结果才是唯一真值。
     /// 解析失败（章节文本换了版本、偏移越界、fragment 对不上 id）时退回章首——
     /// 比停在原地好，也与"目录项只指到文件"的既有语义一致。
-    private func jumpTo(src: String, anchorID: String?, characterOffset: Int?) {
+    private func jumpTo(
+        src: String,
+        anchorID: String?,
+        characterOffset: Int?,
+        highlightLength: Int? = nil
+    ) {
         // 书签锚点本身就是这次跳转的目标，重排锚点不应再盖过它。
         repaginationAnchor = nil
         let previousSrc = currentSrc
@@ -789,6 +912,7 @@ final class ViewController: UIViewController,
             pendingResumeProgress = false
             pendingCharacterOffset = characterOffset
             pendingAnchorID = anchorID
+            pendingSearchHighlightLength = highlightLength
             return
         }
 
@@ -855,6 +979,15 @@ final class ViewController: UIViewController,
                 self.revertNavigation(to: previousSrc)
                 return
             }
+            // 搜索命中：落页之后再把这一小段染上临时高亮。放在 showPages 之后，
+            // 是因为 showPages 会先清掉上一次的高亮（任何落页都不该带着旧位置）。
+            if let highlightLength, let characterOffset {
+                let range = NSRange(
+                    location: characterOffset,
+                    length: max(1, highlightLength)
+                )
+                self.applySearchHighlight(range, in: src)
+            }
             self.prefetchWindow(center: src)
         }
 
@@ -886,16 +1019,23 @@ final class ViewController: UIViewController,
         let shouldResumeProgress = pendingSrc.isEmpty ? true : pendingResumeProgress
         let targetOffset = pendingCharacterOffset
         let targetAnchor = pendingAnchorID
+        let targetHighlight = pendingSearchHighlightLength
         pendingSrc = ""
         pendingResumeProgress = true
         pendingCharacterOffset = nil
         pendingAnchorID = nil
+        pendingSearchHighlightLength = nil
         guard !target.isEmpty else { return }
         currentSrc = target
 
         // 首屏前被拦下的书签 / 目录跳转：此刻 `pageSize` 已就绪，直接按锚点补跳。
         if targetOffset != nil || targetAnchor != nil {
-            jumpTo(src: target, anchorID: targetAnchor, characterOffset: targetOffset)
+            jumpTo(
+                src: target,
+                anchorID: targetAnchor,
+                characterOffset: targetOffset,
+                highlightLength: targetHighlight
+            )
             return
         }
 
@@ -950,22 +1090,21 @@ final class ViewController: UIViewController,
         // 字符锚点 → 新排版的数组下标。`ChapterLayout` 的当前 container
         // 分布才是唯一真值；越界时它会把偏移夹到末页。
         let anchoredIndex: Int? = {
-            guard let resumeCharacterOffset,
-                  let layoutPage = pages
-                      .lazy
-                      .compactMap({ $0 as? TextViewControllerTest })
-                      .first?
-                      .pageIndex(forCharacterOffset: resumeCharacterOffset)
-            else { return nil }
-            return ChapterPageSequence.arrayIndex(
-                forLayoutPage: layoutPage,
-                hasCoverPage: pages.first is CoverPageViewController
-            )
+            guard let resumeCharacterOffset else { return nil }
+            return arrayIndex(forCharacterOffset: resumeCharacterOffset, in: pages)
         }()
+
+        // 章节保存的进度（冷启动 / 换章恢复）。偏移优先、页号兜底：
+        // 旧记录没有偏移，仍按页号恢复到接近位置；有新偏移的按"这一页从哪个字开始"
+        // 在当前排版上重新落页——改过字号/边距/旋转之后这才是读者眼里"原来的位置"。
+        let progressIndex: Int? = resumeProgress
+            ? (loadPageProgress(src: src).map { resumeArrayIndex(from: $0, in: pages) } ?? 0)
+            : nil
 
         let saved = explicitArrayIndex
             ?? anchoredIndex
-            ?? (resumeProgress ? loadPageProgress(src: src) : firstContentIndex)
+            ?? progressIndex
+            ?? firstContentIndex
 
         // 真正摆上屏的页面数组下标（双页模式是 spread 左页）。落页后要写回
         // PageProgress——见下方 savePageProgress 处的说明。
@@ -1064,6 +1203,11 @@ final class ViewController: UIViewController,
        // 就会永远停在 true，音量键从此完全无响应（且没有任何日志）。
        isTurningPage = false
 
+       // 任何一次落页都清掉上一次搜索留下的临时高亮：它是"我刚跳到这儿"的
+       // 位置提示，不该跟着读者翻到的下一页继续存在。搜索跳转在 `jumpTo`
+       // 里紧接着重新点亮本次命中。
+       removeSearchHighlight()
+
        // 落页即写回进度。
        //
        // 目录跳转（resumeProgress=false）此前**不**落盘：该章的保存页还停在
@@ -1109,6 +1253,17 @@ final class ViewController: UIViewController,
         reloadPages()
     }
 
+    /// 系统「文字大小」档位变化。
+    ///
+    /// 只有**实际落在排版上**的倍率变了才重排：`.large` ↔ `.unspecified`
+    /// 这类等价档位不该让读者白等一次重排。重排走 `scheduleSettingsReload`
+    /// 的合并窗口——读者在系统设置里拖字号滑杆时，通知可能连着来几次。
+    @objc private func handleContentSizeCategoryChanged() {
+        guard pageVC != nil, pageSize != .zero else { return }
+        guard systemTypeScale != appliedTypeScale else { return }
+        scheduleSettingsReload()
+    }
+
     /// 合并连续的设置变更，只执行最后一次重排。
     ///
     /// 字号/行距这类滑块一秒能触发几十次变更，而每次重排都要做整章排版 +
@@ -1126,11 +1281,15 @@ final class ViewController: UIViewController,
     }
 
     private func applySettingsChange() {
+        // 本次要采用的字号缩放：系统档位可能刚刚变过（见 handleContentSizeCategoryChanged）。
+        let targetTypeScale = systemTypeScale
+
         // 先把**旧**排版摘要算出来，再丢缓存——用于判断这批变更到底有没有
         // 动到排版。`PaginationConfig.stableDigest` 覆盖了全部影响分页的字段
         // （页尺寸/字号/字体/行距/段距/缩进/字距/四边距/墨色/内容模型版本）。
+        // 旧摘要必须用**旧倍率**：否则系统字号变化会被算成"没有变化"。
         let previousDigest = _cachedSettings.map {
-            PaginationConfig($0, pageSize: pageSize).stableDigest
+            makePaginationConfig($0, typeScale: appliedTypeScale).stableDigest
         }
 
         // 缓存延后到这里才清：合并窗口内若别处发起加载，读到的仍是有效布局，
@@ -1139,11 +1298,16 @@ final class ViewController: UIViewController,
 
         let layoutChanged: Bool = {
             guard let previousDigest, let settings = cachedSettings else { return true }
-            return PaginationConfig(settings, pageSize: pageSize).stableDigest != previousDigest
+            return makePaginationConfig(settings, typeScale: targetTypeScale).stableDigest != previousDigest
         }()
+
+        // 从这一行起，所有新加载的章节（含本方法之后的 reloadPages）都用新倍率。
+        appliedTypeScale = targetTypeScale
 
         if layoutChanged {
             PaginationCache.shared.invalidateAll()
+            // 分页变了 → 搜索索引里的"每页从哪个字开始"全部失效。
+            invalidateSearchIndex()
         }
 
         // 翻页样式：**刻意不进 `PaginationConfig.stableDigest`**。它不影响
@@ -1161,6 +1325,9 @@ final class ViewController: UIViewController,
         // 是 setup 那一刻写死的旧纸色：`.scroll` 回弹 / 卷曲转场期间露出来
         // 的就是这一层，不刷新会在新纸面边缘留一道旧色的边。
         applyCurrentPaperToContainers()
+        // 预取窗口可能就在这一批变更里（预加载章数只影响缓存，不影响排版摘要）。
+        // 容量必须同步：只放大窗口不放大容量，预取结果会被 LRU 立刻淘汰。
+        pageCache.setCapacity(ReaderPrefetchWindow.cacheCapacity(ahead: prefetchAhead))
         // 排在 reloadPages() 之后：读者的当前页要先重排上屏，全书索引再在
         // 合并窗口之后补跑（改字号这类操作会连着触发好几次，不合并就是几次全书重排）。
         // 即使排版没变也要重建页面 VC——纸面、页码格式、标题位置都在 VC 里。
@@ -1222,7 +1389,7 @@ final class ViewController: UIViewController,
             print("⚠️ pageSize not ready, deferring \(src)"); completion?(false); return
         }
 
-        let config = PaginationConfig(settings, pageSize: pageSize)
+        let config = makePaginationConfig(settings)
         // 键三要素：书籍身份 + 章相对路径 + 排版稳定摘要。缺书籍维度会跨书串内容（P0-A），
         // 用 hashValue 做摘要跨启动永不命中（P0-B）——两者都是踩过的坑，别再换回去。
         let key    = PaginationKey(bookKey: bookKey, src: src, configDigest: config.stableDigest)
@@ -1325,7 +1492,7 @@ final class ViewController: UIViewController,
                     src: src,
                     layout: cached,
                     settings: settings,
-                    margins: config.margins
+                    config: config
                 )
                 self.pageCache.put(src, value: controllers)
                 print("✅ Cache hit: \(src), \(controllers.count) pages")
@@ -1367,7 +1534,9 @@ final class ViewController: UIViewController,
         let chapterTitle = titleBySrc[src]
 
         DispatchQueue.global(qos: priority).async { [weak self] in
-            guard let htmlString = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            // 编码走嗅探（P0-5）：UTF-16 的合规 EPUB 原来在这里读成 nil，
+            // 表现为「整章打不开」。宽松模式保证正文最多有个别替换字符。
+            guard let htmlString = TextFileDecoder.read(at: fileURL, mode: .lenient)?.text else {
                 print("❌ Cannot read EPUB file: \(fileURL.path)")
                 DispatchQueue.main.async {
                     // 代次必须在这里再校验一次：读取期间若发生尺寸/设置重排，
@@ -1424,7 +1593,7 @@ final class ViewController: UIViewController,
                     src: src,
                     layout: outcome.layout,
                     settings: settings,
-                    margins: config.margins
+                    config: config
                 )
                 self.pageCache.put(src, value: controllers)
                 print("✅ Pagination done: \(src), \(controllers.count) pages\(outcome.frontMatter ? "（前置页：扉页+版权页）" : "")")
@@ -1450,17 +1619,24 @@ final class ViewController: UIViewController,
         src: String,
         layout: ChapterLayout,
         settings: AppSettings,
-        margins: ReaderMargins
+        config: PaginationConfig
     ) -> [UIViewController] {
-        // `margins` 来自本次排版用的 `PaginationConfig` 快照，而不是当前
+        // `config.margins` 来自本次排版用的 `PaginationConfig` 快照，而不是当前
         // 设置重新算一遍：设置变更的合并窗内两者可能短暂不同，视图按新值、
         // 分页按旧值时正文会被裁掉。视图与分页必须共用同一份有效边距。
+        // `config.typeScale` 同理：页眉/页脚与正文用同一个系统字号倍率。
+        let margins = config.margins
+        let typeScale = config.typeScale
 
         // 前置页：扉页在最前，版权页随后。vcIndexMap 中的 index 一律是
         // `pages` 数组下标，而不是 ChapterLayout 页码；封面页过去没有登记，
         // data source 对它找不到位置就返回 nil，扉页因此成为翻页断点。
         if src == frontMatterSrc {
-            let cover = makeCoverViewController(settings: settings, margins: margins)
+            let cover = makeCoverViewController(
+                settings: settings,
+                margins: margins,
+                typeScale: typeScale
+            )
             vcIndexMap[ObjectIdentifier(cover)] = (src, 0)
             var vcs: [UIViewController] = [cover]
             vcs.append(contentsOf: makeTextControllers(
@@ -1468,6 +1644,7 @@ final class ViewController: UIViewController,
                 layout: layout,
                 settings: settings,
                 margins: margins,
+                typeScale: typeScale,
                 chromePlacement: .none,     // 扉页 / 版权页不显示页眉页脚元素
                 hasCoverPage: true
             ))
@@ -1478,6 +1655,7 @@ final class ViewController: UIViewController,
             layout: layout,
             settings: settings,
             margins: margins,
+            typeScale: typeScale,
             chromePlacement: chromePlacement(for: src, settings: settings)
         )
     }
@@ -1485,12 +1663,14 @@ final class ViewController: UIViewController,
     /// 扉页（封面 + 书名 + 作者）。纸面/字体跟随当前阅读设置。
     private func makeCoverViewController(
         settings: AppSettings,
-        margins: ReaderMargins
+        margins: ReaderMargins,
+        typeScale: CGFloat
     ) -> UIViewController {
         CoverPageViewController(
             background: settings.readingBackground,
             settings: settings,
             margins: margins,
+            typeScale: typeScale,
             title: bookTitle,
             author: bookAuthor,
             coverImageURL: coverImageURL
@@ -1519,6 +1699,7 @@ final class ViewController: UIViewController,
         layout: ChapterLayout,
         settings: AppSettings,
         margins: ReaderMargins,
+        typeScale: CGFloat,
         chromePlacement: ReaderChrome.Placement,
         hasCoverPage: Bool = false
     ) -> [UIViewController] {
@@ -1536,6 +1717,7 @@ final class ViewController: UIViewController,
                 background: settings.readingBackground,
                 settings: settings,
                 margins: margins,
+                typeScale: typeScale,
                 chapterTitle: titleBySrc[src],
                 chromePlacement: chromePlacement,
                 selectionState: layout.selectionState,
@@ -1767,15 +1949,23 @@ final class ViewController: UIViewController,
 
     // MARK: - Window Prefetch
 
+    /// 向后预取章数（`preloadPages` 收敛到 0…5）。
+    ///
+    /// 与 `pageCache` 的容量同源：设置变更时 `applySettingsChange` 会调用
+    /// `pageCache.setCapacity`，两者始终一起变（见 `ReaderPrefetchWindow`）。
+    private var prefetchAhead: Int {
+        ReaderPrefetchWindow.normalizedAhead(
+            cachedSettings?.preloadPages ?? ReaderPrefetchWindow.defaultAhead
+        )
+    }
+
     private func prefetchWindow(center src: String) {
         guard let idx = allSrcs.firstIndex(of: src) else { return }
-        [(idx - 1), (idx + 1), (idx + 2)]
-            .filter { $0 >= 0 && $0 < allSrcs.count }
-            .forEach { i in
-                let target = allSrcs[i]
-                guard !pageCache.contains(target) else { return }
-                loadChapterAsync(src: target, priority: .background)
-            }
+        for i in ReaderPrefetchWindow.indices(center: idx, count: allSrcs.count, ahead: prefetchAhead) {
+            let target = allSrcs[i]
+            guard !pageCache.contains(target) else { continue }
+            loadChapterAsync(src: target, priority: .background)
+        }
     }
 
     // MARK: - Book Page Count Indexing
@@ -1835,8 +2025,7 @@ final class ViewController: UIViewController,
               !allSrcs.isEmpty
         else { return }
 
-        let pageSize = self.pageSize
-        let config = PaginationConfig(settings, pageSize: pageSize)
+        let config = makePaginationConfig(settings)
         let srcs = allSrcs
         let baseURL = epubBaseURL
         // 书籍身份也要走局部捕获：后台闭包强持 self 会让 VC 在全书索引期间
@@ -1875,7 +2064,7 @@ final class ViewController: UIViewController,
                 }
 
                 let fileURL = baseURL.appendingPathComponent(src)
-                guard let htmlString = try? String(contentsOf: fileURL, encoding: .utf8) else {
+                guard let htmlString = TextFileDecoder.read(at: fileURL, mode: .lenient)?.text else {
                     counts[src] = 0
                     continue
                 }
@@ -1902,7 +2091,7 @@ final class ViewController: UIViewController,
                 else { return }
 
                 guard let currentSettings = self.cachedSettings,
-                      PaginationConfig(currentSettings, pageSize: self.pageSize).stableDigest == configDigest
+                      self.makePaginationConfig(currentSettings).stableDigest == configDigest
                 else { return }
 
                 if let detectedFrontMatterSrc, self.frontMatterSrc == nil {
@@ -1923,28 +2112,144 @@ final class ViewController: UIViewController,
         }
     }
 
+    // MARK: - 正文搜索（索引 + 临时高亮）
+
+    /// 用当前设置与页尺寸刷新索引会话的上下文。
+    ///
+    /// 索引的页号映射依赖当前分页（页尺寸/字号/边距），所以上下文里带
+    /// `PaginationConfig.stableDigest`：摘要变了 → 索引器整体作废重建。
+    private func updateSearchContextIfNeeded() {
+        guard let settings = cachedSettings, pageSize != .zero, !allSrcs.isEmpty else { return }
+        let config = makePaginationConfig(settings)
+        searchIndexer.updateContext(
+            ReaderSearchIndexer.Context(
+                bookKey: bookKey,
+                srcs: allSrcs,
+                titles: titleBySrc,
+                baseURL: epubBaseURL,
+                configDigest: config.stableDigest
+            ),
+            config: config
+        )
+    }
+
+    /// 作废已建好的索引（改排版 / 尺寸变化 / 章序变化）。
+    ///
+    /// 只在确实建过索引时才动：没搜索过的书不该为一次字号调整多付任何代价。
+    private func invalidateSearchIndex() {
+        guard searchIndexer.indexedChapterCount > 0 || searchIndexer.isScanning else { return }
+        searchIndexer.invalidate()
+        onSearchIndexUpdated?()
+    }
+
+    /// 落页后点亮搜索命中。
+    ///
+    /// 范围按本章**当前**排版裁剪：索引来自同一套排版，正常情况下不需要裁剪；
+    /// 但磁盘缓存的旧章节正文可能与索引差几个字符，宁可不画，也不要画到别处。
+    private func applySearchHighlight(_ range: NSRange, in src: String) {
+        guard let pages = pageCache.get(src),
+              let textVC = pages.compactMap({ $0 as? TextViewControllerTest }).first
+        else { return }
+
+        let layout = textVC.sharedChapterLayout
+        let clamped = NSIntersectionRange(
+            range,
+            NSRange(location: 0, length: layout.textStorage.length)
+        )
+        guard clamped.length > 0 else { return }
+
+        textVC.applySearchHighlight(clamped)
+        searchHighlightLayout = layout
+    }
+
+    /// 清掉临时高亮。落页、关闭面板、换书都会走到这里。
+    private func removeSearchHighlight() {
+        searchHighlightLayout?.searchHighlight.clear()
+        searchHighlightLayout = nil
+    }
+
     // MARK: - Page Progress (SwiftData)
 
+    /// 落盘当前页进度。
+    ///
+    /// - Parameter pageIndex: **页面数组下标**（双页模式下必须是 spread 左页），
+    ///   与 `displayProgressIndex` 的口径一致。
+    ///
+    /// 同时写入该页首字符在章节内的偏移：页号是排版的产物（改字号/旋转就失效），
+    /// 偏移只随正文内容变。两者在同一次写入里更新，因此永远描述同一页；
+    /// 解不出偏移（扉页 / 空白页 / 页面已不在缓存里）时写 nil，恢复侧退回页号——
+    /// 宁可退回旧口径，也不要拿一个旧锚点去指新页。
+    ///
+    /// 同键多条记录时只更新 `updatedAt` 最新的一条（见 `PageProgress.newest`）。
     private func savePageProgress(src: String, pageIndex: Int) {
         let key = bookKey
         let descriptor = FetchDescriptor<PageProgress>(
-            predicate: #Predicate { $0.bookKey == key && $0.src == src }
+            predicate: #Predicate { $0.bookKey == key && $0.src == src },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
         )
-        if let existing = try? modelContext.fetch(descriptor).first {
+        let rows = (try? modelContext.fetch(descriptor)) ?? []
+        let offset = pageStartCharacterOffset(src: src, arrayIndex: pageIndex)
+
+        if let existing = PageProgress.newest(rows) {
             existing.pageIndex = pageIndex
+            existing.characterOffset = offset
             existing.updatedAt = .now
         } else {
-            modelContext.insert(PageProgress(bookKey: key, src: src, pageIndex: pageIndex))
+            modelContext.insert(
+                PageProgress(bookKey: key, src: src, pageIndex: pageIndex, characterOffset: offset)
+            )
         }
         try? modelContext.save()
     }
 
-    private func loadPageProgress(src: String) -> Int {
+    /// 读取该章保存的进度。同键多条时只认最新的一条，避免恢复位置在两条之间跳。
+    private func loadPageProgress(src: String) -> PageProgressSnapshot? {
         let key = bookKey
         let descriptor = FetchDescriptor<PageProgress>(
-            predicate: #Predicate { $0.bookKey == key && $0.src == src }
+            predicate: #Predicate { $0.bookKey == key && $0.src == src },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
         )
-        return (try? modelContext.fetch(descriptor).first?.pageIndex) ?? 0
+        guard let rows = try? modelContext.fetch(descriptor) else { return nil }
+        return PageProgress.newest(rows)?.snapshot
+    }
+
+    /// 某一页（页面数组下标）首字符的章节内偏移。扉页 / 空白页返回 nil。
+    ///
+    /// 偏移来源是 `ChapterLayout.characterOffset(forPage:)`——与书签锚点同一套坐标，
+    /// 不另算一套。
+    private func pageStartCharacterOffset(src: String, arrayIndex: Int) -> Int? {
+        guard let pages = pageCache.get(src),
+              pages.indices.contains(arrayIndex),
+              let textVC = pages[arrayIndex] as? TextViewControllerTest
+        else { return nil }
+        return textVC.pageStartCharacterOffset
+    }
+
+    /// 字符偏移 → 页面数组下标。
+    ///
+    /// 偏移是唯一跨排版稳定的坐标：`ChapterLayout` 在**本章当前**分页结果上反解，
+    /// 前置页章节再换算掉阅读器合成的扉页。解不出（空章 / 偏移来自另一版正文）时
+    /// 返回 nil，由调用方退回保存的页号。
+    private func arrayIndex(forCharacterOffset offset: Int, in pages: [UIViewController]) -> Int? {
+        guard let layoutPage = pages
+            .lazy
+            .compactMap({ $0 as? TextViewControllerTest })
+            .first?
+            .pageIndex(forCharacterOffset: offset)
+        else { return nil }
+        return ChapterPageSequence.arrayIndex(
+            forLayoutPage: layoutPage,
+            hasCoverPage: pages.first is CoverPageViewController
+        )
+    }
+
+    /// 保存的进度 → 页面数组下标：偏移优先，页号兜底。
+    private func resumeArrayIndex(from progress: PageProgressSnapshot, in pages: [UIViewController]) -> Int {
+        if let offset = progress.characterOffset,
+           let index = arrayIndex(forCharacterOffset: offset, in: pages) {
+            return index
+        }
+        return progress.pageIndex
     }
 
     // MARK: - Placeholder VC
@@ -2293,7 +2598,8 @@ final class ViewController: UIViewController,
     /// 翻进相邻章节：前进落在章节首页，后退落在章节末页。
     private func enterChapter(_ src: String, forward: Bool) {
         guard let pages = pageCache.get(src), !pages.isEmpty else { return }
-        // 后退时落在末页：`loadPageProgress` 存的就是页索引，showPages 会按同样口径还原
+        // 后退时直接落在末页（而不是"该章保存的进度"）：这是读者翻到章末再往回翻的
+        // 明确意图。随后 `savePageProgress` 会把末页写回进度，两者口径一致。
         let index = forward ? 0 : pages.count - 1
 
         // 翻页被拦下（上一次动画还没落定）时不能改 currentSrc / 上报章节变化，
@@ -2631,7 +2937,10 @@ final class ViewController: UIViewController,
        appliedDoublePageSpread = spread
 
        if !currentSrc.isEmpty, let pages = pageCache.get(currentSrc), !pages.isEmpty {
-           let saved     = loadPageProgress(src: currentSrc)
+           // 与 showPages 同一套恢复口径：字符锚点优先（旋转/改字号后仍落在原句），
+           // 旧记录没有锚点才退回保存的页号。
+           let saved = loadPageProgress(src: currentSrc)
+               .map { resumeArrayIndex(from: $0, in: pages) } ?? 0
            let leftIndex = ChapterPageSequence.spreadLeftIndex(for: saved, pageCount: pages.count)
                ?? min(saved, pages.count - 1)
            let safeLeft  = min(max(0, leftIndex), pages.count - 1)
@@ -3455,4 +3764,28 @@ final class ViewController: UIViewController,
         }
     }
 
+}
+
+// MARK: - ReaderSearchHost
+
+/// 正文搜索的阅读器侧实现（见 `ReaderSearchHost`）。
+///
+/// 外壳只发关键词、拿结果；索引、页号换算、落页与临时高亮都在这里完成——
+/// 只有阅读器知道当前排版与页尺寸。
+extension ViewController: ReaderSearchHost {
+
+    /// 搜索正文。第一次调用会先建**当前章**的索引（读者在等这一章），
+    /// 随后后台补全书；补完通过 `onSearchIndexUpdated` 通知外壳重跑关键词。
+    func searchBook(_ query: String) async -> ReaderSearchOutput {
+        updateSearchContextIfNeeded()
+        return await searchIndexer.search(query, prioritizing: currentSrc)
+    }
+
+    func cancelSearchIndexing() {
+        searchIndexer.cancelScan()
+    }
+
+    func clearSearchHighlight() {
+        removeSearchHighlight()
+    }
 }

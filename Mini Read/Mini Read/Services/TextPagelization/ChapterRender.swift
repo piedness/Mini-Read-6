@@ -16,7 +16,7 @@
 //  产出的 ChapterLayout 在同一队列内消费，不跨并发边界传递。
 //
 
-import UIKit
+internal import UIKit
 
 enum ChapterRender {
 
@@ -29,6 +29,9 @@ enum ChapterRender {
         /// 是否为前置页。为 true 时调用方还需在章节页数组最前面补一个
         /// 封面页 VC（扉页），它不计入 layout 的页数。
         let frontMatter: Bool
+        /// 搜索用块（原文 + 整章偏移）。前置页为空：扉页/版权页是渲染出来的
+        /// 版面，不是作者正文，搜出来跳到那里只会让人困惑。
+        let searchBlocks: [SearchBlockText]
     }
 
     /// 解析并排版一章。返回 nil = 没提取到任何内容（调用方走既有
@@ -66,6 +69,7 @@ enum ChapterRender {
         let attrStr: NSMutableAttributedString
         let frontMatter: Bool
         var anchors: [String: Int] = [:]
+        var searchBlocks: [SearchBlockText] = []
         if isFirstChapter,
            FrontMatterDetector.isCopyrightPage(blocks: parsed.blocks, chapterTitle: chapterTitle) {
             attrStr = ChapterTypography.copyrightString(blocks: parsed.blocks, config: config)
@@ -86,6 +90,11 @@ enum ChapterRender {
                 blockOffsets: typography.blockOffsets,
                 textLength: typography.attributedString.length
             )
+            // 同一趟排版产物顺手给出搜索块：偏移与正文天然一致，不需要再排一次。
+            searchBlocks = ChapterTypography.searchableBlocks(
+                blocks: parsed.blocks,
+                blockOffsets: typography.blockOffsets
+            )
             frontMatter = false
         }
 
@@ -98,6 +107,11 @@ enum ChapterRender {
             print("⚠️ 排版结果为零页，拒绝作为可上屏章节")
             return nil
         }
-        return Outcome(layout: layout, attributedString: attrStr, frontMatter: frontMatter)
+        return Outcome(
+            layout: layout,
+            attributedString: attrStr,
+            frontMatter: frontMatter,
+            searchBlocks: frontMatter ? [] : searchBlocks
+        )
     }
 }

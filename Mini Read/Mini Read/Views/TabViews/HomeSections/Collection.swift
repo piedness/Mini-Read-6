@@ -158,10 +158,10 @@ struct CollectionView: View {
                 CollectionDetailView(collection: collection, onClose: dismiss)
             } contextActions: {
             }
-            // App 当前由 TheNewVelliumApp 强制深色；preferredColorScheme 不会改写
-            // FlipTransition 读取的 colorScheme 环境值，必须显式传入，否则
-            // ImageRenderer 会生成黑字快照，翻面时在深色背景上消失。
-            .colorScheme(.dark)
+            // 翻面快照由 `FlipTransition` 用 ImageRenderer 生成，它会把当前的
+            // `colorScheme` 显式注入渲染环境（见 FlipTransition.expandDestination）。
+            // 这里**不要**再钉一个固定配色：P1-2 解除强制深色后，钉死深色会让
+            // 浅色外观下的翻面快照变成一块黑卡。
         }
     }
 

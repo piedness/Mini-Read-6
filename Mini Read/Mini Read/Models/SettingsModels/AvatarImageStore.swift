@@ -1,7 +1,7 @@
 // MARK: - AvatarImageStore.swift
 // 放在 个性化.swift 同目录，或新建文件均可
 
-import UIKit
+internal import UIKit
 internal import Combine
 
 /// 头像图片持久化管理器

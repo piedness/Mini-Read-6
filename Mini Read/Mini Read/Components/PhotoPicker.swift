@@ -7,7 +7,7 @@
 
 import SwiftUI
 import PhotosUI
-import UIKit
+internal import UIKit
 import UniformTypeIdentifiers
 
 struct PhotoPickerView: UIViewControllerRepresentable {

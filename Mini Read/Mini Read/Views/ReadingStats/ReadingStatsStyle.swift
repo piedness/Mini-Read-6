@@ -18,7 +18,7 @@
 
 import Foundation
 import SwiftUI
-import UIKit
+internal import UIKit
 
 // MARK: - 数字格式
 

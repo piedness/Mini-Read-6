@@ -1,4 +1,4 @@
-import UIKit
+internal import UIKit
 
 // MARK: - ChapterLayout
 
@@ -111,6 +111,51 @@ extension ChapterLayout {
         }
         let state = SelectionState()
         objc_setAssociatedObject(self, &Self.selectionStateKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return state
+    }
+}
+
+// MARK: - SearchHighlightState
+
+/// 搜索命中的临时高亮。
+///
+/// 与 `SelectionState` 同构（章内多播、弱观察者表），但**刻意不落库**：
+/// 它只是一次定位的视觉提示——切换关键词、关闭搜索面板、换章就清，
+/// 不写 `ReaderAnnotation`、不产生书签/笔记。
+protocol SearchHighlightObserver: AnyObject {
+    func searchHighlightDidChange()
+}
+
+final class SearchHighlightState {
+
+    /// 命中在章节文本里的范围（与 `ChapterLayout` 同一套字符坐标）。
+    var range: NSRange? {
+        didSet { if oldValue != range { notifyChange() } }
+    }
+
+    private let observers = NSHashTable<AnyObject>.weakObjects()
+
+    func addObserver(_ observer: AnyObject) {
+        observers.add(observer)
+    }
+
+    func clear() { range = nil }
+
+    private func notifyChange() {
+        for observer in observers.allObjects {
+            (observer as? SearchHighlightObserver)?.searchHighlightDidChange()
+        }
+    }
+}
+
+extension ChapterLayout {
+    private static var searchHighlightKey: UInt8 = 0
+    var searchHighlight: SearchHighlightState {
+        if let existing = objc_getAssociatedObject(self, &Self.searchHighlightKey) as? SearchHighlightState {
+            return existing
+        }
+        let state = SearchHighlightState()
+        objc_setAssociatedObject(self, &Self.searchHighlightKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return state
     }
 }

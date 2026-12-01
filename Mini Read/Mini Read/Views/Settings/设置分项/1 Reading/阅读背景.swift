@@ -13,7 +13,7 @@
 
 import SwiftUI
 import SwiftData
-import UIKit
+internal import UIKit
 
 // MARK: - 模式展示名
 

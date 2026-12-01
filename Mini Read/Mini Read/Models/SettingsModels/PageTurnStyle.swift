@@ -10,7 +10,7 @@
 //  位移）。其余情况一律跟随用户。
 //
 
-import UIKit
+internal import UIKit
 import SwiftData
 
 // MARK: - 样式

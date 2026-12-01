@@ -21,6 +21,13 @@
 //  - 返回结构化结果：成功（含全部元数据）/ 失败（用户可读中文原因）。
 //    取消安全作用域、重复判定等需要主线程/SwiftData 的决策留给调用方。
 //
+//  2026-11-30（P0-5）加固：导入前先读 zip 中央目录做边界预检（条目数 /
+//  单文件体积 / 总体积 / 压缩比 / 路径穿越 / 符号链接 / 加密条目），
+//  解压期再按同一套限额复查一遍；XML 元数据走编码嗅探（UTF-16 合规书可导入）；
+//  DRM / 加密内容在写库之前识别并明确拒绝；失败原因细分为
+//  「格式不支持 / 体积超限 / 疑似恶意包 / 已加密 DRM / XML 编码错误」，
+//  所有失败路径统一清理 staging 与备份，不留孤儿目录。
+//
 
 import Foundation
 import ZipArchive
@@ -39,6 +46,9 @@ enum AppDirectory {
 // MARK: - 错误（用户可读）
 
 /// 导入失败的用户可读原因。原实现只有 `print`，UI 无从提示。
+///
+/// `noticeTitle` 是提示框标题，`errorDescription` 是正文。标题按失败类别分组，
+/// 让用户一眼分得清「这书我不支持」和「这包可能有问题」。
 enum EPUBImportError: LocalizedError {
     /// 源文件读不了（被移动/删除、无权限）
     case sourceUnreadable
@@ -50,6 +60,49 @@ enum EPUBImportError: LocalizedError {
     case notAnEPUB
     /// 解压结构合法但 OPF 读不出来（半截文件、格式怪异）
     case metadataParseFailed
+
+    // MARK: P0-5 新增
+
+    /// 条目数超限
+    case archiveTooManyEntries(limit: Int, actual: Int)
+    /// 单个文件解压后超限
+    case archiveEntryTooLarge(name: String, bytes: UInt64)
+    /// 整包解压后超限
+    case archiveTooLarge(bytes: UInt64)
+    /// 压缩比异常（zip 炸弹特征）
+    case archiveSuspiciousCompression(name: String, ratio: Double)
+    /// 路径穿越 / 绝对路径 / 盘符
+    case archiveUnsafePath(name: String)
+    /// 符号链接条目
+    case archiveSymbolicLink(name: String)
+    /// 条目被加密（zip 密码）
+    case archiveEncrypted(name: String)
+    /// 内容被 DRM 加密，无法阅读
+    case drmProtected(reason: String)
+    /// XML 元数据的编码判定不了
+    case xmlEncodingUnreadable(file: String)
+
+    /// 提示框标题。UI 用它区分失败类别（`errorDescription` 只说明细节）。
+    var noticeTitle: String {
+        switch self {
+        case .sourceUnreadable:
+            return "无法读取文件"
+        case .copyFailed:
+            return "无法写入书库"
+        case .unzipFailed:
+            return "文件已损坏"
+        case .notAnEPUB, .metadataParseFailed:
+            return "格式不支持"
+        case .archiveTooManyEntries, .archiveEntryTooLarge, .archiveTooLarge:
+            return "体积超限"
+        case .archiveSuspiciousCompression, .archiveUnsafePath, .archiveSymbolicLink:
+            return "疑似恶意文件"
+        case .archiveEncrypted, .drmProtected:
+            return "已加密 / DRM 保护"
+        case .xmlEncodingUnreadable:
+            return "XML 编码错误"
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -63,7 +116,51 @@ enum EPUBImportError: LocalizedError {
             return "这个文件不是有效的 EPUB（缺少 META-INF/container.xml）。"
         case .metadataParseFailed:
             return "EPUB 解压成功，但读不出书籍信息，文件可能不完整。"
+
+        case .archiveTooManyEntries(let limit, let actual):
+            return "这个文件包含 \(actual) 个条目，超过单本书 \(limit) 个的上限。正常的 EPUB 不会有这么多文件。"
+        case .archiveEntryTooLarge(let name, let bytes):
+            return "包内文件「\(name)」解压后有 \(Self.megabytes(bytes))，超过单个文件的上限。"
+        case .archiveTooLarge(let bytes):
+            return "这个文件解压后超过 \(Self.megabytes(bytes))，超出可处理范围。请换一个体积正常的版本。"
+        case .archiveSuspiciousCompression(let name, let ratio):
+            return "包内「\(name)」的压缩比异常（约 \(Int(ratio))∶1），与正常电子书差异过大，已中止导入。"
+        case .archiveUnsafePath(let name):
+            return "包内路径「\(name)」指向书库目录之外，已中止导入以保护设备上的其它文件。"
+        case .archiveSymbolicLink(let name):
+            return "包内含符号链接「\(name)」，EPUB 不应包含这类条目，已中止导入。"
+        case .archiveEncrypted(let name):
+            return "包内「\(name)」被密码加密，Mini Read 无法解开，也就无法显示正文。"
+        case .drmProtected(let reason):
+            return "这本书带有 DRM 版权保护（\(reason)），需要专用阅读器才能打开。Mini Read 不解密受保护的内容。"
+        case .xmlEncodingUnreadable(let file):
+            return "无法确定「\(file)」的文字编码（既不是 UTF-8 也不是 UTF-16），可能是一个损坏或不规范的 EPUB。"
         }
+    }
+
+    /// 失败类别的稳定标识，供日志与 harness 断言使用。
+    var category: String {
+        switch self {
+        case .sourceUnreadable:                       return "source"
+        case .copyFailed:                             return "storage"
+        case .unzipFailed:                            return "corrupt"
+        case .notAnEPUB, .metadataParseFailed:        return "format"
+        case .archiveTooManyEntries,
+             .archiveEntryTooLarge,
+             .archiveTooLarge:                        return "size"
+        case .archiveSuspiciousCompression,
+             .archiveUnsafePath,
+             .archiveSymbolicLink:                    return "malicious"
+        case .archiveEncrypted, .drmProtected:        return "encrypted"
+        case .xmlEncodingUnreadable:                  return "encoding"
+        }
+    }
+
+    private static func megabytes(_ bytes: UInt64) -> String {
+        let mb = Double(bytes) / (1024 * 1024)
+        return mb >= 1024
+            ? String(format: "%.1f GB", mb / 1024)
+            : String(format: "%.0f MB", mb)
     }
 }
 
@@ -107,8 +204,21 @@ private let EPUBImportQueue = DispatchQueue(label: "com.vellium.epubimport", qos
 /// 后台执行；万一删除失败也无妨——孤儿扫描按「目录在、书库无记录」回收。
 func removeImportArtifacts(extrSubdir: URL, backupURL: URL) {
     EPUBImportQueue.async {
-        try? FileManager.default.removeItem(at: extrSubdir)
-        try? FileManager.default.removeItem(at: backupURL)
+        discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "调用方回退")
+    }
+}
+
+/// 同步删除 staging 产物。失败只记日志：孤儿目录由 `StorageCleaner` 按
+/// 「目录在、书库无记录」回收，绝不能因为删不掉而让导入流程抛错。
+private func discardImportArtifacts(extrSubdir: URL, backupURL: URL, context: String) {
+    let fileManager = FileManager.default
+    for url in [extrSubdir, backupURL] {
+        guard fileManager.fileExists(atPath: url.path) else { continue }
+        do {
+            try fileManager.removeItem(at: url)
+        } catch {
+            print("⚠️ 导入清理失败（\(context)）：\(url.lastPathComponent) — \(error.localizedDescription)")
+        }
     }
 }
 
@@ -130,10 +240,20 @@ private func stageEPUBImport(from sourceURL: URL) -> Result<EPUBImportOutcome, E
         return .failure(.copyFailed(error.localizedDescription))
     }
 
-    // 1. 内容哈希——先算再动盘，重复导入可以零落盘直接跳过
+    // 1. 压缩包预检——在动盘（复制/解压）之前完成。
+    //    只读 EOCD 与中央目录，不解压任何条目：zip 炸弹不会有机会写满磁盘，
+    //    路径穿越条目也不会被「净化」成一个看起来正常的包。
+    switch ZIPPreflight.inspect(url: sourceURL) {
+    case .success:
+        break
+    case .failure(let failure):
+        return .failure(EPUBImportError(preflight: failure))
+    }
+
+    // 2. 内容哈希——先算再动盘，重复导入可以零落盘直接跳过
     guard let hash = EPUBHasher.sha256(ofFileAt: sourceURL) else { return .failure(.sourceUnreadable) }
 
-    // 2. 唯一命名：同名不同书、同书 keepBoth 两种场景都不互覆盖
+    // 3. 唯一命名：同名不同书、同书 keepBoth 两种场景都不互覆盖
     let baseName = EPUBImportNaming.sanitizedBaseName(
         sourceURL.deletingPathExtension().lastPathComponent
     ) + "-" + String(hash.prefix(8))
@@ -144,7 +264,7 @@ private func stageEPUBImport(from sourceURL: URL) -> Result<EPUBImportOutcome, E
         for: baseName, in: StoragePath.extractedRoot
     )
 
-    // 3. 复制原件进备份目录
+    // 4. 复制原件进备份目录
     do {
         if FileManager.default.fileExists(atPath: backupURL.path) {
             try FileManager.default.removeItem(at: backupURL)
@@ -154,33 +274,54 @@ private func stageEPUBImport(from sourceURL: URL) -> Result<EPUBImportOutcome, E
         return .failure(.copyFailed(error.localizedDescription))
     }
 
-    // 4. 解压
+    // 5. 解压（带限额复查）
     do {
         try FileManager.default.createDirectory(
             at: extrSubdir, withIntermediateDirectories: true
         )
-        guard SSZipArchive.unzipFile(atPath: backupURL.path, toDestination: extrSubdir.path) else {
-            try? FileManager.default.removeItem(at: extrSubdir)
-            try? FileManager.default.removeItem(at: backupURL)
+        let guardDelegate = EPUBUnzipGuard()
+        let ok = SSZipArchive.unzipFile(
+            atPath: backupURL.path,
+            toDestination: extrSubdir.path,
+            delegate: guardDelegate
+        )
+        guard ok else {
+            // delegate 拒绝时 SSZipArchive 也返回 NO：优先报出真正的越界原因，
+            // 否则用户看到的只是「文件已损坏」。
+            discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "解压失败")
+            if let rejection = guardDelegate.rejection {
+                return .failure(EPUBImportError(preflight: rejection))
+            }
             return .failure(.unzipFailed)
         }
 
-        // 5. 结构预检：META-INF/container.xml 是合法 EPUB 的硬性标志。
+        // 6. 结构预检：META-INF/container.xml 是合法 EPUB 的硬性标志。
         //    原来「是不是 EPUB」要等解析 OPF 才知道，且失败时解压产物已经落盘。
         guard FileManager.default.fileExists(
             atPath: extrSubdir.appendingPathComponent("META-INF/container.xml").path
         ) else {
-            try? FileManager.default.removeItem(at: extrSubdir)
-            try? FileManager.default.removeItem(at: backupURL)
+            discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "缺 container.xml")
             return .failure(.notAnEPUB)
         }
 
-        // 6. 解析元数据。EPUBBook 的 lazy 属性全部在这一步访问——
-        //    值取出来后装进 Sendable 结构体，不跨线程触碰 lazy 缓存。
-        guard let book = EPUBBook(contentsOf: extrSubdir) else {
-            try? FileManager.default.removeItem(at: extrSubdir)
-            try? FileManager.default.removeItem(at: backupURL)
-            return .failure(.metadataParseFailed)
+        // 7. DRM / 加密探测。放在解析元数据之前：加密书的 OPF 往往仍然可读，
+        //    若先写库再发现「正文全是密文」，用户会得到一本打不开的假书。
+        let protection = EPUBContentProtection.inspect(extractedRoot: extrSubdir)
+        if case .drm(let reason) = protection {
+            discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "DRM")
+            return .failure(.drmProtected(reason: reason))
+        }
+
+        // 8. 解析元数据（严格模式：编码判定不了要报出来，不能默默按 UTF-8 解）。
+        //    EPUBBook 的 lazy 属性全部在这一步访问——值取出来后装进 Sendable
+        //    结构体，不跨线程触碰 lazy 缓存。
+        let book: EPUBBook
+        switch EPUBBook.load(contentsOf: extrSubdir) {
+        case .success(let loaded):
+            book = loaded
+        case .failure(let failure):
+            discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "元数据解析")
+            return .failure(EPUBImportError(load: failure))
         }
 
         let outcome = EPUBImportOutcome(
@@ -195,9 +336,62 @@ private func stageEPUBImport(from sourceURL: URL) -> Result<EPUBImportOutcome, E
         )
         return .success(outcome)
     } catch {
-        try? FileManager.default.removeItem(at: extrSubdir)
-        try? FileManager.default.removeItem(at: backupURL)
+        discardImportArtifacts(extrSubdir: extrSubdir, backupURL: backupURL, context: "未预期异常")
         return .failure(.copyFailed(error.localizedDescription))
+    }
+}
+
+// MARK: - 失败原因映射
+
+private extension EPUBImportError {
+
+    /// zip 预检 / 解压复查的拒绝原因 → 用户可读错误。
+    init(preflight failure: ZIPPreflightFailure) {
+        switch failure {
+        case .notAZIP:
+            self = .notAnEPUB
+        case .unreadable:
+            self = .sourceUnreadable
+        case .tooManyEntries(let limit, let actual):
+            self = .archiveTooManyEntries(limit: limit, actual: actual)
+        case .entryTooLarge(let name, let bytes):
+            self = .archiveEntryTooLarge(name: name, bytes: bytes)
+        case .archiveTooLarge(let bytes):
+            self = .archiveTooLarge(bytes: bytes)
+        case .suspiciousCompression(let name, let ratio):
+            self = .archiveSuspiciousCompression(name: name, ratio: ratio)
+        case .unsafePath(let name):
+            self = .archiveUnsafePath(name: name)
+        case .symbolicLink(let name):
+            self = .archiveSymbolicLink(name: name)
+        case .encryptedEntry(let name):
+            self = .archiveEncrypted(name: name)
+        // 中央目录本身坏了：与「解压失败」同义，用户能做的都是换文件。
+        case .malformed:
+            self = .unzipFailed
+        }
+    }
+
+    /// 元数据加载失败 → 用户可读错误。
+    init(load failure: EPUBBook.LoadFailure) {
+        switch failure {
+        case .container(.unreadable):
+            // container.xml 都不存在：结构预检已经挡过一次，走到这里说明是
+            // 权限/IO 层面的问题，按「不是 EPUB」报最不容易误导。
+            self = .notAnEPUB
+        case .container(.encodingUndetermined):
+            self = .xmlEncodingUnreadable(file: "META-INF/container.xml")
+        case .container(.structureInvalid):
+            self = .notAnEPUB
+        case .container(.opfPathUnsafe(let path)), .opfPathUnsafe(let path):
+            self = .archiveUnsafePath(name: path)
+        case .opf(.unreadable):
+            self = .metadataParseFailed
+        case .opf(.encodingUndetermined):
+            self = .xmlEncodingUnreadable(file: "OPF 包文件")
+        case .opf(.structureInvalid):
+            self = .metadataParseFailed
+        }
     }
 }
 

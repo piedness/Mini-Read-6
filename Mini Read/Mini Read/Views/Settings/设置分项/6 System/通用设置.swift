@@ -42,18 +42,10 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         List {
-            // 语言与地区
-            Section {
-                Picker("界面语言", selection: $settings.appLanguage) {
-                    Text("跟随系统").tag("system")
-                    Text("简体中文").tag("zh-Hans")
-                    Text("繁體中文").tag("zh-Hant")
-                    Text("English").tag("en")
-                }
-            } header: {
-                Text("语言与地区")
-            }
-
+            // 交互
+            //
+            // 原先这里还有「界面语言」（appLanguage）：工程没有任何本地化资源，
+            // Picker 选了也不会有任何变化，P1-1 已把该字段连同入口一起下线。
             Group {
                 if !isRegular {
                     Section {

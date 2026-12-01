@@ -115,9 +115,12 @@ struct StorageSettingsView: View {
             storageLocationSection
             configurationSection
 
-            if settings.developerMode {
-                developerSection
-            }
+            #if DEBUG
+            // 目录浏览器是开发者工具：发布构建里连入口都不存在。
+            // P1-1 之前它由 `developerMode` 控制，但那个开关没有任何 UI 能打开，
+            // 属于"看似有开关、实际永远关着"的死字段。
+            developerSection
+            #endif
         }
         .modifier(CustomListModifier(title: "存储管理"))
         .refreshable { await scan() }
@@ -244,13 +247,19 @@ struct StorageSettingsView: View {
                 .accessibilityValue("\(settings.cacheSizeLimit) 兆字节")
             }
 
-            Stepper("预加载页数：\(settings.preloadPages)", value: $settings.preloadPages, in: 0...20)
+            Stepper(
+                "预加载后续章节：\(ReaderPrefetchWindow.normalizedAhead(settings.preloadPages)) 章",
+                value: preloadPagesBinding,
+                in: 0...ReaderPrefetchWindow.maxAhead
+            )
 
-            Picker("图片缓存质量", selection: $settings.imageCacheQuality) {
-                Text("原图").tag("original")
-                Text("高质量").tag("high")
-                Text("标准").tag("standard")
-                Text("低质量").tag("low")
+            Picker("封面缓存画质", selection: $settings.imageCacheQuality) {
+                ForEach(ImageCacheQuality.allCases) { quality in
+                    Text(quality.displayName).tag(quality.rawValue)
+                }
+            }
+            .onChange(of: settings.imageCacheQuality) { _, newValue in
+                CoverThumbnail.applyImageCacheQuality(newValue)
             }
 
             Toggle("空间不足时自动清理", isOn: $settings.autoCleanCache)
@@ -269,7 +278,20 @@ struct StorageSettingsView: View {
             .disabled(isScanning || currentCacheBytes == 0)
         } header: {
             Text("缓存设置")
+        } footer: {
+            Text("预加载与画质立即作用于阅读器和书架。自动清理在启动时和打开本页时检查：分页缓存超过上限或设备空间不足，就清掉可重建的缓存，书籍与进度不受影响。")
         }
+    }
+
+    /// 预取章数的绑定：把持久化值收敛到可执行范围。
+    ///
+    /// 旧版本 UI 允许 0…20，但阅读器过去从未读取它；存量值若超出上限，
+    /// 这里第一次交互就归位，避免 Stepper 显示 20 却只预取 5 章。
+    private var preloadPagesBinding: Binding<Int> {
+        Binding(
+            get: { ReaderPrefetchWindow.normalizedAhead(settings.preloadPages) },
+            set: { settings.preloadPages = ReaderPrefetchWindow.normalizedAhead($0) }
+        )
     }
 
     // MARK: - 维护
@@ -322,7 +344,8 @@ struct StorageSettingsView: View {
     /// 告诉用户数据落在哪。
     ///
     /// 这一节原本只挂了一个面向开发者的目录浏览器，对普通用户没有任何信息量。
-    /// 现在给出真实路径；调试入口收进「开发者模式」，避免误导用户去手动删文件。
+    /// 现在给出真实路径；调试入口改为 `#if DEBUG` 编译门控（P1-1），
+    /// 发布包里不存在，也就不会误导用户去手动删文件。
     private var storageLocationSection: some View {
         Section {
             InfoRow(title: "书籍与资源", value: "Documents/EpubReader")
@@ -335,6 +358,7 @@ struct StorageSettingsView: View {
 
     // MARK: - 开发者
 
+    #if DEBUG
     private var developerSection: some View {
         Section {
             AppDirectoryMonitorView()
@@ -342,6 +366,7 @@ struct StorageSettingsView: View {
             Text("目录浏览器")
         }
     }
+    #endif
 
     // MARK: - 派生值
 

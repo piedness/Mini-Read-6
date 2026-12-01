@@ -73,6 +73,12 @@ struct TOCJumpRequest: Equatable {
     /// 阅读器把 id 解析成本章当前排版下的字符偏移，解析不到就退回章首——
     /// 这与本功能上线前的行为一致，不会跳错位置。
     var anchorID: String? = nil
+
+    /// 搜索命中的长度。非 nil = 落页后给 `[characterOffset, +length)` 加临时高亮。
+    ///
+    /// 与书签跳转共用同一条跳转链路：差别只在"要不要点亮命中"。
+    /// 高亮是纯绘制状态，不写标注、不产生书签/笔记。
+    var searchHighlightLength: Int? = nil
 }
 
 // MARK: - 打开失败

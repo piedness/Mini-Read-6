@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 不做任何跟踪，也没有跟踪域名。 -->
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<!-- 不收集任何数据：书籍、笔记、统计全部留在本机；
+	     唯一的网络请求（GitHubAboutService）只带静态 User-Agent，不上传任何用户数据。 -->
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<!-- Required Reason API：只声明 App 自身代码实际用到的两类。
+	     审计依据与逐条调用点见 record.md「隐私清单审计」。
+	     文件时间戳：App 代码未使用；ZipArchive 自带清单（0A2A.1），Kanna 自带空清单，均不在此重复声明。
+	     系统启动时间：App 代码未使用（CACurrentMediaTime 不在 Apple 清单内）。
+	     活跃键盘：未使用。 -->
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<!-- UserDefaults.standard / @AppStorage：头像标记、背景图历史、会话键、翻页迁移标记。
+		     全部是只有本 App 可读写的键，无 App Group / 扩展 / App Clip。 -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!-- StorageAnalyzer.deviceCapacity()：volumeTotalCapacityKey + volumeAvailableCapacityForImportantUsageKey。
+		     85F4.1 → 存储管理页把容量展示给用户；
+		     E174.1 → 可用空间低于 1 GB 时自动清理分页缓存，并把结果写给用户看（存储管理.swift autoCleanIfNeeded）。
+		     该信息不离开设备；诊断报告（StoreBootstrap）刻意不读它。 -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>85F4.1</string>
+				<string>E174.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -44,6 +44,10 @@ struct TypographySettingsView: View {
                 )
             } header: {
                 Text("字体排印")
+            } footer: {
+                // 读者会疑惑"我调了系统字号，为什么书架没变、正文变了"：
+                // 这里只影响正文。两个字号是乘法关系，说清楚就不会被当成 bug。
+                Text("「字号」是正文的基准大小；系统「文字大小」会在此基础上按比例缩放正文，两者相乘而不是相加。极限档位下阅读器会收敛字号上界，保证仍能翻页。")
             }
             
             // 行距与段落
@@ -70,6 +74,27 @@ struct TypographySettingsView: View {
                     Label("首行缩进", systemImage: "text.line.first.and.arrowtriangle.forward")
                 }
                 .tint(.accentColor)
+
+                // 对齐方式：只作用于正文段与引用；标题保持左对齐，
+                // 版权页继续按自身惯例（CJK 居中 / 西文左对齐）。
+                //
+                // 用 VStack + labelsHidden 而不是裸 Picker：`.segmented` 在 List
+                // 行里会丢掉 label，屏幕上只剩三段色块，用户不知道在调什么。
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("对齐方式", systemImage: "text.alignleft")
+                    Picker("对齐方式", selection: textAlignmentBinding) {
+                        ForEach(ReaderTextAlignment.allCases) { alignment in
+                            Text(alignment.displayName).tag(alignment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("正文对齐方式")
+                .accessibilityValue(ReaderTextAlignment.resolve(settings.textAlignment).displayName)
+                .accessibilityHint("影响正文段落与引用，标题始终左对齐")
                 
                 NavigationLink(destination: MarginSettingsView(settings: settings)) {
                     Label("页边距", systemImage: "rectangle.inset.filled")
@@ -77,6 +102,8 @@ struct TypographySettingsView: View {
                 }
             } header: {
                 Text("间距与排版")
+            } footer: {
+                Text("对齐方式只影响正文与引用；标题始终左对齐，版权页按自身惯例居中或左对齐。")
             }
             
             // 重置操作
@@ -101,6 +128,21 @@ struct TypographySettingsView: View {
         .onChange(of: settings.firstLineIndent) { _, _ in notifyReader() }
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    /// 枚举 ↔ 持久化字符串的桥接。
+    ///
+    /// 写入时就地通知阅读器（这与字体选择的理由相同：Picker 的 set 只在
+    /// 用户真正点选时执行；首行缩进 / 滑块另有 onChange 兜底）。
+    private var textAlignmentBinding: Binding<ReaderTextAlignment> {
+        Binding(
+            get: { ReaderTextAlignment.resolve(settings.textAlignment) },
+            set: { newValue in
+                guard settings.textAlignment != newValue.rawValue else { return }
+                settings.textAlignment = newValue.rawValue
+                notifyReader()
+            }
+        )
+    }
     
     private func resetToDefaults() {
         // 默认值统一收在 AppSettings 上，避免和模型声明里的一份初值各走各的
@@ -120,7 +162,7 @@ struct FontSizeControl: View {
             HStack {
                 Label("字号", systemImage: "textformat.size")
                 Spacer()
-                Text("\(Int(settings.fontSize))pt")
+                Text("基准 \(Int(settings.fontSize))pt")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
@@ -156,7 +198,7 @@ struct FontSizeControl: View {
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("字号调节")
-        .accessibilityValue("\(Int(settings.fontSize)) 磅")
+        .accessibilityValue("基准字号 \(Int(settings.fontSize)) 磅")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: stepFontSize(by: 1)

@@ -14,7 +14,7 @@
 //  可能分别落在左右两页，各自画自己那一端。
 //
 
-import UIKit
+internal import UIKit
 
 // MARK: - 端点
 

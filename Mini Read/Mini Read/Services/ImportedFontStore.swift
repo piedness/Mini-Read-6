@@ -18,7 +18,7 @@
 
 import Foundation
 import CoreText
-import UIKit
+internal import UIKit
 import SwiftUI
 
 /// 已导入字体的元数据（可编码，持久化进 manifest.json）。

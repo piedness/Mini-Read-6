@@ -107,6 +107,76 @@ open class EPUBBook {
             .standardizedFileURL
     }
 
+    // MARK: - 带诊断的加载（P0-5）
+
+    /// 加载失败的原因。导入层据此区分「编码错误 / 不是 EPUB / 元数据不全」，
+    /// 而不是笼统的「导入失败」。
+    public enum LoadFailure: Error, Sendable, Equatable {
+        case container(ContainerDocument.LoadFailure)
+        case opf(OPFDocument.LoadFailure)
+        /// container.xml 里的 opfPath 指向归档之外
+        case opfPathUnsafe(String)
+    }
+
+    /// 严格加载：只读 container.xml 与 OPF，不碰 manifest 里的其它文件。
+    public static func load(contentsOf baseURL: URL) -> Result<EPUBBook, LoadFailure> {
+        let containerURL = baseURL.appendingPathComponent("META-INF/container.xml")
+        let container: ContainerDocument
+        do {
+            container = try ContainerDocument(strict: containerURL)
+        } catch let failure as ContainerDocument.LoadFailure {
+            return .failure(.container(failure))
+        } catch {
+            return .failure(.container(.structureInvalid))
+        }
+
+        // full-path 在 `ContainerDocument` 里已校验过相对性；这里再挡一次
+        // 解析后的规范化越界（`a/../../x` 这类已被前面拒掉，防御性保留）。
+        guard EPUBPath.isSafeRelativePath(container.opfPath) else {
+            return .failure(.opfPathUnsafe(container.opfPath))
+        }
+
+        let opfPath = container.opfPath.removingPercentEncoding ?? container.opfPath
+        let opfURL = baseURL.appendingPathComponent(opfPath).standardizedFileURL
+        guard opfURL.standardizedFileURL.path.hasPrefix(baseURL.standardizedFileURL.path) else {
+            return .failure(.opfPathUnsafe(container.opfPath))
+        }
+
+        let opf: OPFDocument
+        do {
+            opf = try OPFDocument(strict: opfURL)
+        } catch let failure as OPFDocument.LoadFailure {
+            return .failure(.opf(failure))
+        } catch {
+            return .failure(.opf(.structureInvalid))
+        }
+
+        return .success(
+            EPUBBook(
+                identifier: UUID().uuidString,
+                baseURL: baseURL,
+                container: container,
+                opf: opf
+            )
+        )
+    }
+
+    /// 只负责把已解析好的部分装起来，不做 IO。
+    /// 与 `init?(contentsOf:)` 是两个并列的指定初始化器：一个返回结果、
+    /// 一个返回可选值，共用同一批存储属性。
+    private init(identifier: String, baseURL: URL, container: ContainerDocument, opf: OPFDocument) {
+        self.identifier = identifier
+        self.baseURL = baseURL
+        self.container = container
+        self.opf = opf
+        // OPF 所在目录：与 `resourceURL(forHref:)` 的基准保持一致。
+        let path = container.opfPath.removingPercentEncoding ?? container.opfPath
+        self.resourceBaseURL = baseURL
+            .appendingPathComponent(path)
+            .standardizedFileURL
+            .deletingLastPathComponent()
+    }
+
     public required init?(identifier: String? = nil, contentsOf baseURL: URL) {
         self.identifier = identifier ?? UUID().uuidString
         self.baseURL = baseURL
