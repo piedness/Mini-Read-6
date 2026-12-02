@@ -19,31 +19,41 @@ struct FunctionTestView: View {
     var body: some View {
         NavigationLink("Function Test"){
             List{
-                NavigationLink("Parse Function"){
-                    List{
-                        ForEach(items) { item in
-                            NavigationLink {
-                                List{
-                                    cover()
-                                    Text("标题：\(item.bookTitle)")
-                                    Text("导入时间：\(item.dateAdded, format: Date.FormatStyle(date: .numeric, time: .standard))")
-                                    Text("作者：\(item.bookAuthor)")
-                                    Text("出版社：\(item.bookPublisher)")
-                                    Text("EPUB文件解压路径：\(item.bookExtrSubdir)")
+                Section {
+                    NavigationLink("Parse Function"){
+                        List{
+                            Section {
+                                ForEach(items) { item in
+                                    NavigationLink {
+                                        List{
+                                            cover()
+                                            Text("标题：\(item.bookTitle)")
+                                            Text("导入时间：\(item.dateAdded, format: Date.FormatStyle(date: .numeric, time: .standard))")
+                                            Text("作者：\(item.bookAuthor)")
+                                            Text("出版社：\(item.bookPublisher)")
+                                            Text("EPUB文件解压路径：\(item.bookExtrSubdir)")
 
 
-                                    
-                                    
+                                            
+                                            
+                                        }
+                                        .modifier(CustomListModifier(title: item.bookTitle))
+                                        .onAppear{loadEpubCover(bookExtrSubdir: item.bookExtrSubdir)}
+                                    } label: {
+                                        Text(item.bookTitle)
+                                    }
                                 }
-                                .modifier(CustomListModifier(title: item.bookTitle))
-                                .onAppear{loadEpubCover(bookExtrSubdir: item.bookExtrSubdir)}
-                            } label: {
-                                Text(item.bookTitle)
+                            } header: {
+                                Text("书籍列表")
                             }
+                            
                         }
+                        .modifier(CustomListModifier(title: "Parse Function"))
                     }
-                    .modifier(CustomListModifier(title: "Parse Function"))
+                } header: {
+                    Text("Parse Function")
                 }
+
             }
             .modifier(CustomListModifier(title: "Function Test"))
         }

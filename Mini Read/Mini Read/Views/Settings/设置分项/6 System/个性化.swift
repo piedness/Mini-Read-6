@@ -137,8 +137,6 @@ struct CustomizeSettingsView: View {
                 .accessibilityHint("跟随系统，或固定为浅色 / 深色")
             } header: {
                 Text("外观")
-            } footer: {
-                Text("只作用于首页、书库与设置。阅读器的纸面与字色由「阅读背景」单独决定。")
             }
 
             // ── Tint Color ────────────────────────────────────────────────

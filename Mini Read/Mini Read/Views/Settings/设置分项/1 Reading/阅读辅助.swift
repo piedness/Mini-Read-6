@@ -59,6 +59,17 @@ struct ReadingAssistView: View {
 
     var body: some View {
         List {
+            // 启动恢复
+            //
+            // 这是稳定设置区（此前在「性能优化 → 实验性功能」）。它只管
+            // 「进程被系统回收后再打开 App」这一条路径：记键照常发生，开关只决定
+            // 要不要恢复，关掉后仍保留阅读进度（那是 lastReadSrc + PageProgress 的事）。
+            Section {
+                Toggle("启动时回到上次阅读", isOn: restoreOnLaunchBinding)
+            } header: {
+                Text("启动恢复")
+            }
+            
             // 页码
             Section {
                 Toggle("显示页码", isOn: $settings.showPageNumber)
@@ -114,18 +125,7 @@ struct ReadingAssistView: View {
                 Text("沉浸模式")
             }
 
-            // 启动恢复
-            //
-            // 这是稳定设置区（此前在「性能优化 → 实验性功能」）。它只管
-            // 「进程被系统回收后再打开 App」这一条路径：记键照常发生，开关只决定
-            // 要不要恢复，关掉后仍保留阅读进度（那是 lastReadSrc + PageProgress 的事）。
-            Section {
-                Toggle("启动时回到上次阅读", isOn: restoreOnLaunchBinding)
-            } header: {
-                Text("启动恢复")
-            } footer: {
-                Text("重新打开 App 时，直接回到上次正在读的那本书。关闭后每次启动都停在书库，阅读进度仍会保留。")
-            }
+
         }
         .modifier(CustomListModifier(title: "辅助功能"))
     }

@@ -278,8 +278,6 @@ struct StorageSettingsView: View {
             .disabled(isScanning || currentCacheBytes == 0)
         } header: {
             Text("缓存设置")
-        } footer: {
-            Text("预加载与画质立即作用于阅读器和书架。自动清理在启动时和打开本页时检查：分页缓存超过上限或设备空间不足，就清掉可重建的缓存，书籍与进度不受影响。")
         }
     }
 

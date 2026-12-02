@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Read 项目全面分析报告 · 2026-12-02</title>
+<meta name="color-scheme" content="light dark">
+<style>
+  :root{
+    color-scheme: light;
+    --paper:#f6f2e9; --paper-2:#ece6d8; --surface:#fffdf7; --surface-2:#faf6ec;
+    --ink:#1e2227; --ink-soft:#495059; --ink-faint:#6b7280;
+    --rule:#d9d1c1; --rule-strong:#b9ae99;
+    --accent:#8c4a2f; --accent-2:#b06a45; --accent-soft:#f1e3d8;
+    --good:#2c6a4c; --good-bg:#e3efe7;
+    --warn:#8a5a16; --warn-bg:#f7ebd5;
+    --bad:#a33428; --bad-bg:#f8e4e0;
+    --info:#2f5d7c; --info-bg:#e2edf4;
+    --code-bg:#efe9dc;
+    --shadow:0 20px 50px rgba(60,47,30,.09);
+    --font-display:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC",Georgia,serif;
+    --font-body:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --step--1:.8125rem; --step-0:1rem; --step-1:1.125rem;
+    --step-2:clamp(1.3rem,1.1rem + .9vw,1.55rem);
+    --step-3:clamp(2.2rem,1.5rem + 3.2vw,3.3rem);
+    --ease:cubic-bezier(.22,1,.36,1);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      color-scheme: dark;
+      --paper:#15171a; --paper-2:#1b1e22; --surface:#1d2025; --surface-2:#22262b;
+      --ink:#eae5da; --ink-soft:#c2bdb2; --ink-faint:#96938c;
+      --rule:#32363c; --rule-strong:#4a4f57;
+      --accent:#e2a47b; --accent-2:#c98a63; --accent-soft:#382a23;
+      --good:#74c9a2; --good-bg:#1e382d;
+      --warn:#e3b96e; --warn-bg:#3a301f;
+      --bad:#f08e7e; --bad-bg:#3d2421;
+      --info:#8fbcd6; --info-bg:#1e303c;
+      --code-bg:#262a30;
+      --shadow:0 20px 50px rgba(0,0,0,.34);
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth; scroll-padding-top:24px}
+  body{
+    margin:0; color:var(--ink); background:
+      radial-gradient(1100px 560px at 8% -8%, var(--paper-2), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, var(--accent-soft), transparent 55%),
+      var(--paper);
+    font:var(--step-0)/1.75 var(--font-body);
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  }
+  ::selection{background:var(--accent-soft); color:var(--ink)}
+  :focus-visible{outline:2px solid var(--accent); outline-offset:3px; border-radius:2px}
+  a{color:var(--accent); text-decoration-thickness:1px; text-underline-offset:3px}
+  .progress{position:fixed; inset:0 0 auto; height:3px; z-index:80; background:transparent}
+  .progress span{display:block; height:100%; width:0; background:linear-gradient(90deg,var(--accent),var(--accent-2)); transition:width .1s linear}
+
+  /* ── Hero ───────────────────────────── */
+  .hero{max-width:1220px; margin:0 auto; padding:clamp(44px,6vw,84px) 32px 34px; border-bottom:1px solid var(--rule-strong)}
+  .kicker{display:flex; gap:10px; align-items:center; margin:0 0 18px; color:var(--accent); font-size:.72rem; font-weight:700; letter-spacing:.2em; text-transform:uppercase}
+  .kicker::before{content:""; width:26px; height:1px; background:var(--accent)}
+  h1{margin:0; font:600 var(--step-3)/1.08 var(--font-display); letter-spacing:-.015em}
+  h1 em{font-style:normal; color:var(--accent)}
+  .lede{max-width:62ch; margin:18px 0 0; color:var(--ink-soft); font-size:1.06rem; line-height:1.8}
+  .meta{display:flex; flex-wrap:wrap; gap:8px; margin:24px 0 0}
+  .chip{display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border:1px solid var(--rule); border-radius:999px; background:var(--surface); color:var(--ink-soft); font-size:.76rem; letter-spacing:.01em}
+  .chip b{color:var(--ink); font-weight:600}
+  .kpis{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px; margin:30px 0 0; background:var(--rule); border:1px solid var(--rule); border-radius:12px; overflow:hidden; box-shadow:var(--shadow)}
+  .kpi{padding:18px 18px 16px; background:var(--surface)}
+  .kpi .n{display:block; font:600 1.75rem/1.1 var(--font-display); letter-spacing:-.01em}
+  .kpi .l{display:block; margin-top:6px; color:var(--ink-faint); font-size:.74rem; letter-spacing:.06em}
+  .kpi.good .n{color:var(--good)} .kpi.warn .n{color:var(--warn)} .kpi.bad .n{color:var(--bad)}
+
+  /* ── Shell ──────────────────────────── */
+  .shell{max-width:1220px; margin:0 auto; padding:38px 32px 80px; display:grid; grid-template-columns:230px minmax(0,1fr); gap:clamp(28px,4vw,60px); align-items:start}
+  .toc{position:sticky; top:26px; font-size:.84rem}
+  .toc h2{margin:0 0 12px; color:var(--ink-faint); font:700 .68rem/1 var(--font-body); letter-spacing:.18em; text-transform:uppercase}
+  .toc ol{list-style:none; margin:0; padding:0; border-left:1px solid var(--rule)}
+  .toc li{margin:0}
+  .toc a{display:block; padding:7px 0 7px 14px; margin-left:-1px; border-left:2px solid transparent; color:var(--ink-soft); text-decoration:none; transition:color .15s, border-color .15s}
+  .toc a:hover{color:var(--ink); border-left-color:var(--rule-strong)}
+  .toc a.active{color:var(--accent); border-left-color:var(--accent); font-weight:600}
+  .toc .sub{padding-left:26px; font-size:.78rem; color:var(--ink-faint)}
+
+  main{min-width:0}
+  section{margin:0 0 clamp(46px,6vw,72px); scroll-margin-top:20px}
+  h2{display:flex; align-items:baseline; gap:14px; margin:0 0 8px; font:600 var(--step-2)/1.25 var(--font-display); letter-spacing:-.01em}
+  h2 .num{color:var(--accent); font:600 .82rem/1 var(--font-mono); letter-spacing:.04em}
+  .dek{margin:0 0 24px; max-width:70ch; color:var(--ink-soft)}
+  h3{margin:30px 0 10px; font:600 1.12rem/1.4 var(--font-display)}
+  h4{margin:20px 0 8px; font:600 .95rem/1.4 var(--font-body)}
+  p{margin:0 0 14px}
+  ul,ol{margin:0 0 16px; padding-left:1.25em}
+  li{margin:6px 0}
+  code{font:0.86em/1.5 var(--font-mono); background:var(--code-bg); padding:.14em .38em; border-radius:4px; overflow-wrap:anywhere}
+  .path{font:0.8em/1.5 var(--font-mono); color:var(--ink-soft); background:var(--code-bg); padding:.12em .4em; border-radius:4px; overflow-wrap:anywhere}
+
+  /* ── Callouts ───────────────────────── */
+  .callout{position:relative; margin:22px 0; padding:18px 20px 18px 22px; border:1px solid var(--rule); border-left:3px solid var(--accent); border-radius:10px; background:var(--surface); box-shadow:0 1px 0 rgba(0,0,0,.02)}
+  .callout h4{margin:0 0 6px; font:600 .92rem/1.4 var(--font-body)}
+  .callout p:last-child{margin-bottom:0}
+  .callout.bad{border-left-color:var(--bad); background:var(--bad-bg)}
+  .callout.warn{border-left-color:var(--warn); background:var(--warn-bg)}
+  .callout.good{border-left-color:var(--good); background:var(--good-bg)}
+  .callout.info{border-left-color:var(--info); background:var(--info-bg)}
+
+  /* ── Tables ─────────────────────────── */
+  .table-wrap{overflow-x:auto; margin:16px 0 22px; border:1px solid var(--rule); border-radius:10px; background:var(--surface)}
+  table{width:100%; border-collapse:collapse; font-size:.86rem; line-height:1.55}
+  th,td{padding:10px 13px; text-align:left; vertical-align:top; border-bottom:1px solid var(--rule)}
+  th{background:var(--surface-2); color:var(--ink-faint); font:600 .72rem/1.4 var(--font-body); letter-spacing:.08em; text-transform:uppercase; white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  td.nw{white-space:nowrap}
+  .st{display:inline-flex; align-items:center; gap:5px; font-weight:600; font-size:.78rem; white-space:nowrap}
+  .st::before{content:""; width:7px; height:7px; border-radius:50%; background:currentColor}
+  .st.ok{color:var(--good)} .st.part{color:var(--warn)} .st.no{color:var(--bad)} .st.na{color:var(--ink-faint)}
+
+  /* ── Gap cards ──────────────────────── */
+  .gap{position:relative; margin:0 0 14px; padding:20px 22px; background:var(--surface); border:1px solid var(--rule); border-radius:12px; box-shadow:0 1px 0 rgba(0,0,0,.02)}
+  .gap::before{content:""; position:absolute; left:0; top:14px; bottom:14px; width:3px; border-radius:3px; background:var(--rule-strong)}
+  .gap.p0::before{background:var(--bad)} .gap.p1::before{background:var(--warn)} .gap.p2::before{background:var(--info)}
+  .gap header{display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 8px}
+  .gap h3{margin:0; font:600 1.04rem/1.4 var(--font-display)}
+  .badge{font:700 .68rem/1 var(--font-mono); letter-spacing:.04em; padding:5px 7px; border-radius:5px; background:var(--paper-2); color:var(--ink-soft)}
+  .gap.p0 .badge{background:var(--bad-bg); color:var(--bad)} .gap.p1 .badge{background:var(--warn-bg); color:var(--warn)} .gap.p2 .badge{background:var(--info-bg); color:var(--info)}
+  .tag{margin-left:auto; font-size:.72rem; color:var(--ink-faint); letter-spacing:.05em}
+  .gap p{margin:0 0 10px; color:var(--ink-soft)}
+  .gap .ev{margin:0; padding:10px 12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--rule); font-size:.82rem; color:var(--ink-soft)}
+  .gap .ev b{color:var(--ink); font-weight:600}
+  .gap .fix{margin:10px 0 0; font-size:.86rem; color:var(--ink)}
+  .gap .fix::before{content:"建议  "; color:var(--accent); font-weight:700; font-size:.72rem; letter-spacing:.08em}
+
+  /* ── Cards / grid ───────────────────── */
+  .grid-2{display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; margin:16px 0 8px}
+  .card{padding:18px 20px; background:var(--surface); border:1px solid var(--rule); border-radius:12px}
+  .card h4{margin:0 0 8px; font:600 .96rem/1.4 var(--font-display)}
+  .card p{margin:0; font-size:.88rem; color:var(--ink-soft)}
+  .card ul{margin:8px 0 0; padding-left:1.1em; font-size:.88rem; color:var(--ink-soft)}
+  .card li{margin:4px 0}
+
+  /* ── Score bars ─────────────────────── */
+  .scores{display:grid; gap:12px; margin:18px 0 8px}
+  .score{display:grid; grid-template-columns:150px minmax(0,1fr) 46px; gap:12px; align-items:center; font-size:.84rem}
+  .score .bar{height:8px; border-radius:99px; background:var(--paper-2); overflow:hidden}
+  .score .bar i{display:block; height:100%; border-radius:99px; background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+  .score .v{text-align:right; font:600 .8rem/1 var(--font-mono); color:var(--ink-soft)}
+
+  /* ── Roadmap ────────────────────────── */
+  .phase{display:grid; grid-template-columns:118px minmax(0,1fr); gap:18px; padding:18px 0; border-top:1px solid var(--rule)}
+  .phase:first-of-type{border-top:0}
+  .phase .when{font:600 .78rem/1.5 var(--font-mono); color:var(--accent); letter-spacing:.02em}
+  .phase h4{margin:0 0 6px}
+  .phase p{margin:0 0 8px; font-size:.9rem; color:var(--ink-soft)}
+  .phase ul{margin:0; font-size:.88rem}
+
+  .foot{margin-top:20px; padding-top:22px; border-top:1px solid var(--rule-strong); color:var(--ink-faint); font-size:.8rem}
+  .foot p{margin:0 0 6px}
+
+  @media (max-width:1000px){
+    .shell{grid-template-columns:1fr; padding-top:28px}
+    .toc{position:static; padding:16px 18px; background:var(--surface); border:1px solid var(--rule); border-radius:12px}
+    .toc ol{display:flex; flex-wrap:wrap; gap:2px 10px; border-left:0}
+    .toc a{padding:4px 0; border-left:0}
+    .toc .sub{display:none}
+  }
+  @media (max-width:620px){
+    .hero{padding:38px 20px 26px}
+    .shell{padding:24px 20px 60px}
+    .score{grid-template-columns:110px minmax(0,1fr) 42px}
+    .phase{grid-template-columns:1fr; gap:6px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    *{transition:none !important; animation:none !important}
+  }
+  @media print{
+    .toc,.progress{display:none}
+    .shell{display:block; max-width:none; padding:0}
+    .hero{padding:0 0 20px}
+    body{background:#fff}
+    .gap,.card,.callout,.table-wrap{break-inside:avoid; box-shadow:none}
+  }
+</style>
+</head>
+<body>
+<div class="progress" aria-hidden="true"><span id="bar"></span></div>
+
+<header class="hero">
+  <p class="kicker">Project Audit · 2026-12-02</p>
+  <h1>Mini Read<br><em>项目全面分析报告</em></h1>
+  <p class="lede">以生产级 iOS 电子书阅读器为标尺，对现有 148 个 Swift 文件、40,798 行代码做一次全量核对：哪些能力已经达到 Apple Books 水准，哪些只是「看起来有」，哪些仍然完全空缺。报告以代码与构建产物为证据，不采信文档自述。</p>
+  <div class="meta">
+    <span class="chip">基线 <b>2026-11-29 报告</b></span>
+    <span class="chip">阶段 <b>P0 全完成 / P1 四完成</b></span>
+    <span class="chip">类型检查 <b>0 error</b></span>
+    <span class="chip">缺口 <b>22 项</b></span>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><span class="n">148</span><span class="l">Swift 文件</span></div>
+    <div class="kpi"><span class="n">40.8k</span><span class="l">代码行</span></div>
+    <div class="kpi good"><span class="n">0</span><span class="l">编译错误</span></div>
+    <div class="kpi warn"><span class="n">4</span><span class="l">P0 缺口</span></div>
+    <div class="kpi warn"><span class="n">10</span><span class="l">P1 缺口</span></div>
+    <div class="kpi"><span class="n">8</span><span class="l">P2 缺口</span></div>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="toc" aria-label="目录">
+    <h2>目录</h2>
+    <ol>
+      <li><a href="#summary">结论摘要</a></li>
+      <li><a href="#method">核对方法与基线</a></li>
+      <li><a href="#done">已完成能力盘点</a></li>
+      <li><a href="#matrix">功能完成度矩阵</a></li>
+      <li><a href="#gaps">未完成 / 有缺口清单</a></li>
+      <li><a href="#gaps-p0" class="sub">P0 · 核心体验与稳定</a></li>
+      <li><a href="#gaps-p1" class="sub">P1 · 体验完整性</a></li>
+      <li><a href="#gaps-p2" class="sub">P2 · 工程质量</a></li>
+      <li><a href="#books">Apple Books 对照</a></li>
+      <li><a href="#hig">HIG 与工程质量</a></li>
+      <li><a href="#verify">验证结果</a></li>
+      <li><a href="#roadmap">路线图</a></li>
+      <li><a href="#boundary">分析边界</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- 01 -->
+    <section id="summary">
+      <h2><span class="num">01</span>结论摘要</h2>
+      <p class="dek">核心阅读链路已经越过「能读」的阶段，进入「读得舒服」；真正拖后腿的不是解析或分页，而是阅读器内的即时控制、书库的经营能力，以及工程底座。</p>
+
+      <div class="callout good">
+        <h4>已经成立的底座</h4>
+        <p>EPUB 2/3 解析、字符级阅读位置、两级分页缓存、全书搜索、标注与笔记、阅读统计、正文 VoiceOver 与 Dynamic Type、SwiftData 显式迁移、导入安全边界与隐私清单——这些在上一版报告中还是 P0/P1 缺口，现在都已闭环，且实现质量高于一般独立项目。</p>
+      </div>
+
+      <p>本次核对确认：<b>9 个开发阶段已完成</b>（P0-1 搜索、P0-2 无障碍、P0-3 字符锚点、P0-4 迁移与隐私、P0-5 导入加固、P1-1 设置审计、P1-2 外观与统计、P1-3 会话恢复、P1-5 搜索面板）。PROMPT.md 中只剩 <b>P1-4（测试 target）</b> 与 <b>P2-1 / P2-2</b> 未做，且 P2 两项都只完成了一半。</p>
+
+      <p>但把标尺换成「Apple Books 的一天」——打开一本带脚注的书、调大字号、查一个词、听一段、换设备接着读——会发现四处硬缺口：</p>
+      <ul>
+        <li><b>阅读器里没有「Aa」。</b>调字号、换纸色必须退出阅读器去设置页；这是与 Books 差距最大的单点。</li>
+        <li><b>正文里的链接是死文本。</b>脚注、尾注、章内交叉引用全部不可点，<code>&lt;a href&gt;</code> 在解析时被当作行内文本拍平。</li>
+        <li><b>没有查词、翻译、朗读。</b>选中文字后只有标注、笔记、复制、分享。</li>
+        <li><b>没有同步与备份。</b>换设备、重装、误删都意味着阅读记录归零；曾经的「云端同步 / 备份与恢复」页面是空壳，已于 11-20 移除。</li>
+      </ul>
+
+      <div class="callout bad">
+        <h4>最需要先处理的风险（不是功能，是稳定性）</h4>
+        <p><code>PaginationCache</code> 的内存层是一个只增不减的字典：每读一章就留一份整章 <code>ChapterLayout</code>，没有容量上限、没有内存警告处理；正文图片又以 <code>UIImage(contentsOfFile:)</code> 全分辨率解码后挂在 <code>NSTextAttachment</code> 上。图文类 EPUB 或超长篇小说读久了，内存会持续攀升，最终可能被 Jetsam 杀掉——这类崩溃在用户侧表现为「看着看着突然退回桌面」，极难归因。</p>
+      </div>
+
+      <p>另一个必须马上处理的是<b>发布面</b>：设置 → 性能优化 → 实验性功能对普通用户可见，里面有一键「清除所有书籍数据」（不可撤销）；同时工程只有 Icon Composer 的 <code>.icon</code>，没有 iOS 18 所需的完整 <code>AppIcon.appiconset</code> 回退。</p>
+    </section>
+
+    <!-- 02 -->
+    <section id="method">
+      <h2><span class="num">02</span>核对方法与基线</h2>
+      <p class="dek">这次没有沿用 record.md 的结论，而是逐项回到代码、资源与构建配置。文档说「已完成」的，必须有可指认的实现；文档说「已下线」的，必须真的没有消费方。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>核对手段</th><th>覆盖范围</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td>全量静态审计</td><td>148 个 Swift 文件 / 40,798 行；Views 57 个、Services 37 个</td><td>逐模块确认职责与调用链</td></tr>
+            <tr><td>设置字段消费方扫描</td><td><code>AppSettings</code> 62 个持久化字段</td><td>47 项生效、15 项已下线（其中 11 项零引用），无「活开关」悬空</td></tr>
+            <tr><td>工程配置核对</td><td><code>project.pbxproj</code>、<code>Mini-Read-Info.plist</code>、Assets、图标包</td><td>发现 4 处发布配置问题</td></tr>
+            <tr><td>类型检查复跑</td><td>PROMPT.md 既有配方，<code>swiftc -typecheck</code></td><td><b>0 error</b>；原始 32 行 warning / 去重 16 条，与基线一致</td></tr>
+            <tr><td>文档对照</td><td>PROMPT.md 13 条任务、record.md 9 个阶段</td><td>9 条闭环、3 条部分、1 条未做</td></tr>
+            <tr><td>产物核对</td><td>DerivedData 中 <code>Mini Read.app</code></td><td>图标回退尺寸不足、显示名带版本后缀</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>与 2026-11-29 版报告的关系</h3>
+      <p>上一版列出 6 条 P0、10 条 P1、7 条 P2。上一版之后的九次迭代把 P0 全部做掉、P1 做了大半；本报告不重复已闭环条目，只在「已完成能力」中给出证据，并把仍未闭环的条目重新定级。旧报告保留作历史对照，本文件是当前有效版本。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>上一版条目</th><th>当前状态</th><th>证据 / 说明</th></tr></thead>
+          <tbody>
+            <tr><td>全书正文搜索</td><td><span class="st ok">已闭环</span></td><td><code>Services/Search/</code> 三件套 + <code>ReaderSearchSheet</code>，后台逐章、可取消</td></tr>
+            <tr><td>正文无障碍 / Dynamic Type</td><td><span class="st ok">已闭环</span></td><td><code>ReaderAccessibilityText</code> 元素级朗读；<code>ReaderTypeScale</code> 乘法缩放</td></tr>
+            <tr><td>页级位置只存页号</td><td><span class="st ok">已闭环</span></td><td><code>PageProgress.characterOffset</code> + 重排锚点</td></tr>
+            <tr><td>无显式迁移 / 容器失败</td><td><span class="st ok">已闭环</span></td><td>V1→V2→V3 三段 lightweight；失败降级到错误页与只读模式</td></tr>
+            <tr><td>导入安全边界</td><td><span class="st ok">已闭环</span></td><td>zip 条目/体积/压缩比/路径穿越 + 编码嗅探 + DRM 拒绝</td></tr>
+            <tr><td>缺隐私清单</td><td><span class="st ok">已闭环</span></td><td><code>PrivacyInfo.xcprivacy</code>，只声明 UserDefaults 与 DiskSpace</td></tr>
+            <tr><td>设置承诺未兑现</td><td><span class="st ok">已闭环</span></td><td>47 项生效、15 项下线（其中 11 项零引用，列保留兼容）</td></tr>
+            <tr><td>强制深色</td><td><span class="st ok">已闭环</span></td><td><code>appAppearanceMode</code> 三态 + 一次性迁移</td></tr>
+            <tr><td>无本地化</td><td><span class="st no">未闭环</span></td><td>仍只有 en/Base；界面 32 条英文文案残留</td></tr>
+            <tr><td>EPUB 标准边角</td><td><span class="st part">部分</span></td><td>EPUB3 封面已支持；<code>@font-face</code>、CSS、内链仍缺</td></tr>
+            <tr><td>进度口径不一致</td><td><span class="st part">部分</span></td><td>章节已读口径统一；总章数仍含版权页等前置内容</td></tr>
+            <tr><td>统计双口径</td><td><span class="st ok">已闭环</span></td><td>首页与统计页同走 <code>ReadingStatsEngine</code></td></tr>
+            <tr><td>笔记管理与导出缩水</td><td><span class="st part">部分</span></td><td>单本可导出 Markdown；<code>AnnotationListView</code> 仍是孤儿</td></tr>
+            <tr><td>翻页与交互缺口</td><td><span class="st part">部分</span></td><td>卷曲 / 连续滑动已接通；无离散滑动与淡入</td></tr>
+            <tr><td>iPad 导航与多场景</td><td><span class="st part">部分</span></td><td>自绘浮动 tab bar；未采用系统 Sidebar；单场景</td></tr>
+            <tr><td>音量键翻页依赖私有子视图</td><td><span class="st part">仍在</span></td><td>主通道 + <code>MPVolumeView</code> 内部滑块兜底 + 常驻静音音频</td></tr>
+            <tr><td>无自动化测试</td><td><span class="st no">未闭环</span></td><td>仍只有一个 application target</td></tr>
+            <tr><td>死代码与占位</td><td><span class="st no">未闭环</span></td><td>4 个文件共 383 行零引用</td></tr>
+            <tr><td>开发入口可见</td><td><span class="st no">未闭环</span></td><td>「性能优化」仍是顶层设置项，含清库按钮</td></tr>
+            <tr><td>动态背景耗电</td><td><span class="st no">未闭环</span></td><td>60fps Timer、定时器未持有、未判断 Reduce Motion</td></tr>
+            <tr><td>单体文件维护成本</td><td><span class="st no">未闭环</span></td><td><code>MainViewController</code> 3,791 行</td></tr>
+            <tr><td>构建配置不一致</td><td><span class="st no">未闭环</span></td><td>26.5 / 18.5 并存；双 plist 开关；显示名带「6」</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 03 -->
+    <section id="done">
+      <h2><span class="num">03</span>已完成能力盘点</h2>
+      <p class="dek">这一节只列「已经能支撑生产」的部分，并在括号里给出可复核的落点。它们应当被保留，不应在后续重构中推倒重来。</p>
+
+      <h3>解析与导入</h3>
+      <div class="grid-2">
+        <div class="card">
+          <h4>EPUB 2 / 3 目录</h4>
+          <p>nav 优先、NCX 兜底、spine 生成最后兜底；目录任意深度拍平并保留层级编号；href 统一处理百分号、<code>..</code>、fragment、query。</p>
+          <ul><li><span class="path">Services/parseFunctions/EPUBNavigation.swift</span></li></ul>
+        </div>
+        <div class="card">
+          <h4>阅读顺序以 spine 为准</h4>
+          <p>目录只负责「跳到哪」，不决定「有哪些内容」。nav 只列三部的书，正文仍能完整翻到。</p>
+        </div>
+        <div class="card">
+          <h4>导入安全</h4>
+          <p>条目数、解压总量、压缩比、路径穿越、ZIP 加密、DRM 加密、XML 编码嗅探全部前置拦截，失败原因细分到可展示文案。</p>
+          <ul><li><span class="path">Services/FileFunctions/ZIPPreflight.swift</span></li><li><span class="path">epubImpoter.swift</span></li></ul>
+        </div>
+        <div class="card">
+          <h4>去重与封面</h4>
+          <p>以 <code>.epub</code> 内容 SHA-256 判重；EPUB3 <code>cover-image</code> 与 EPUB2 <code>meta name="cover"</code> 双通道取封面。</p>
+        </div>
+      </div>
+
+      <h3>排版与分页</h3>
+      <div class="grid-2">
+        <div class="card">
+          <h4>结构化解析，不从富文本反推</h4>
+          <p><code>ChapterHTMLParser</code> 产出段落/标题/引用/列表/图片/分隔线块，并登记 <code>id</code> 与 <code>&lt;a name&gt;</code> 锚点；<code>ChapterRender</code> 负责样式，<code>ChapterLayout</code> 负责 TextKit 分页。</p>
+        </div>
+        <div class="card">
+          <h4>字符锚点</h4>
+          <p>页级位置同时存 <code>pageIndex</code> 与 <code>characterOffset</code>；改字号、边距、旋转后按字符重新落页，而不是按旧页号硬跳。</p>
+        </div>
+        <div class="card">
+          <h4>两级缓存 + 预取窗口</h4>
+          <p>VC 数组走 <code>ChapterLRUCache</code>（含 pinned 保护）；整章富文本走磁盘缓存；预取章数与 LRU 容量联动，可运行期缩容。</p>
+        </div>
+        <div class="card">
+          <h4>全书页数索引后台化</h4>
+          <p>首屏落地后才启动，0.35s 合并窗口，<code>.background</code> QoS，代次 + 配置摘要双重校验，旧索引不会覆盖新页码。</p>
+        </div>
+      </div>
+
+      <h3>阅读器</h3>
+      <div class="grid-2">
+        <div class="card">
+          <h4>翻页与双页</h4>
+          <p>仿真卷曲与连续滑动两种样式；iPad regular 宽度双页；Reduce Motion 自动降级为滑动；卷曲背面是真实 VC，纸色跟随阅读设置。</p>
+        </div>
+        <div class="card">
+          <h4>书签 / 标注 / 笔记</h4>
+          <p>4 种样式（高亮、下划线、波浪线、删除线）× 5 种颜色；笔记指示器；重叠标注改写而非叠加；删除入口与 Apple Books 同构。</p>
+        </div>
+        <div class="card">
+          <h4>全文搜索</h4>
+          <p>当前章优先、后台补全书；结果带章名/页码/上下文；命中临时高亮不写入标注；换书/改排版/删书整体作废。</p>
+        </div>
+        <div class="card">
+          <h4>目录面板</h4>
+          <p>目录 / 书签 / 笔记三页签；标注数量可配；单本标注可导出 Markdown；跳转按 fragment 字符偏移落页。</p>
+        </div>
+        <div class="card">
+          <h4>阅读会话与恢复</h4>
+          <p>进程被回收后冷启动可接回上次未关的阅读器（默认关闭）；阅读时长按前后台切换切分，避免把后台时间算进统计。</p>
+        </div>
+        <div class="card">
+          <h4>页眉页脚</h4>
+          <p>页码与章节标题是两个独立元素，水平位置各自可选，格式支持「整书页码」与「本章页码」；与浮动按钮共用几何常量。</p>
+        </div>
+      </div>
+
+      <h3>书库、统计与设置</h3>
+      <div class="grid-2">
+        <div class="card">
+          <h4>书库</h4>
+          <p>自适应网格；8 种排序（最近阅读、添加时间、书名 A-Z、拼音、作者、进度）；书单创建/改名/删除/换封面；元数据编辑（书名/作者/出版社/封面）；封面 ImageIO 降采样 + NSCache。</p>
+        </div>
+        <div class="card">
+          <h4>统计</h4>
+          <p>今日/本周/总时长、连续天数、趋势、时段节奏、单次时长分布、书籍与作者榜、完成率与洞察；图表带 <code>AXChartDescriptor</code>，VoiceOver 可读。</p>
+        </div>
+        <div class="card">
+          <h4>设置</h4>
+          <p>62 个字段：47 项生效、15 项已下线（其中 11 项零引用）；配置文件可导入导出；重置默认值有 DEBUG 守卫点名漏项。</p>
+        </div>
+        <div class="card">
+          <h4>数据与隐私</h4>
+          <p>显式 Schema V1/V2/V3；容器打不开时错误页 + 只读模式，不 <code>fatalError</code>；隐私清单只声明实际用到的两类 Required Reason API。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 -->
+    <section id="matrix">
+      <h2><span class="num">04</span>功能完成度矩阵</h2>
+      <p class="dek">按「用户能不能用、用了是否可靠」判定，而不是按「代码里有没有这个类型」。✅ 可用且可靠；🟡 部分可用或有明显限制；❌ 缺失。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>模块</th><th>能力</th><th>状态</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td rowspan="6">解析</td><td>EPUB 2 / NCX</td><td><span class="st ok">完成</span></td><td>含 fragment、相对路径归一化</td></tr>
+            <tr><td>EPUB 3 nav</td><td><span class="st ok">完成</span></td><td>nav 优先，任意深度</td></tr>
+            <tr><td>编码嗅探</td><td><span class="st ok">完成</span></td><td>UTF-8 / UTF-16 / 声明编码</td></tr>
+            <tr><td>DRM / ZIP 加密</td><td><span class="st ok">完成</span></td><td>导入前拒绝并给出原因</td></tr>
+            <tr><td>内嵌字体 / CSS</td><td><span class="st no">缺失</span></td><td>不读 stylesheet，<code>@font-face</code> 无效</td></tr>
+            <tr><td>脚注 / 内链</td><td><span class="st no">缺失</span></td><td><code>&lt;a&gt;</code> 仅取文本，href 丢弃</td></tr>
+
+            <tr><td rowspan="8">排版</td><td>字体 / 字号 / 行距 / 段距 / 字距</td><td><span class="st ok">完成</span></td><td>含导入字体</td></tr>
+            <tr><td>边距 / 对齐 / 首行缩进</td><td><span class="st ok">完成</span></td><td>四边独立，两端对齐可切</td></tr>
+            <tr><td>Dynamic Type</td><td><span class="st ok">完成</span></td><td>乘法缩放，10–72pt 夹取</td></tr>
+            <tr><td>图片排版</td><td><span class="st part">部分</span></td><td>可插入并按版心缩放；全分辨率解码、无查看器</td></tr>
+            <tr><td>表格</td><td><span class="st part">部分</span></td><td>单元格拍平成段落，无表格布局</td></tr>
+            <tr><td>竖排 / 直排</td><td><span class="st no">缺失</span></td><td>仅横排</td></tr>
+            <tr><td>分页稳定性</td><td><span class="st ok">完成</span></td><td>字符锚点 + 重排锚点</td></tr>
+            <tr><td>长书性能</td><td><span class="st part">部分</span></td><td>分页后台化；内存层无上限</td></tr>
+
+            <tr><td rowspan="9">阅读器</td><td>卷曲 / 连续滑动</td><td><span class="st ok">完成</span></td><td>iPad 双页固定卷曲</td></tr>
+            <tr><td>目录 / 书签 / 笔记</td><td><span class="st ok">完成</span></td><td>三页签面板</td></tr>
+            <tr><td>标注与笔记编辑</td><td><span class="st ok">完成</span></td><td>4 样式 × 5 色，可导出</td></tr>
+            <tr><td>全文搜索</td><td><span class="st ok">完成</span></td><td>当前章优先 + 全书补扫</td></tr>
+            <tr><td>阅读位置恢复</td><td><span class="st ok">完成</span></td><td>字符偏移，跨排版变化</td></tr>
+            <tr><td>阅读器内 Aa / 主题</td><td><span class="st no">缺失</span></td><td>必须退出到设置页</td></tr>
+            <tr><td>查词 / 翻译 / 选中搜索</td><td><span class="st no">缺失</span></td><td>编辑菜单无这些动作</td></tr>
+            <tr><td>朗读 / TTS</td><td><span class="st no">缺失</span></td><td>无 AVSpeechSynthesizer</td></tr>
+            <tr><td>插图查看 / 缩放</td><td><span class="st no">缺失</span></td><td>图片只能随正文排版</td></tr>
+
+            <tr><td rowspan="7">书库</td><td>网格 / 排序 / 书单</td><td><span class="st ok">完成</span></td><td>8 种排序，书单可管理</td></tr>
+            <tr><td>元数据编辑</td><td><span class="st part">部分</span></td><td>仅书名/作者/出版社/封面</td></tr>
+            <tr><td>简介 / 语言 / 主题 / 系列</td><td><span class="st no">缺失</span></td><td>OPF 已解析但未入库</td></tr>
+            <tr><td>筛选（未读/已读）</td><td><span class="st no">缺失</span></td><td>只有排序</td></tr>
+            <tr><td>批量选择 / 删除</td><td><span class="st no">缺失</span></td><td>无编辑模式</td></tr>
+            <tr><td>标记已读 / 未读</td><td><span class="st no">缺失</span></td><td>进度只由阅读行为推进</td></tr>
+            <tr><td>书籍文件导出 / 分享</td><td><span class="st no">缺失</span></td><td>仅能保存封面</td></tr>
+
+            <tr><td rowspan="5">平台</td><td>正文 VoiceOver</td><td><span class="st ok">完成</span></td><td>元素级，图片带 alt</td></tr>
+            <tr><td>Reduce Motion</td><td><span class="st ok">完成</span></td><td>翻页与转场均有降级</td></tr>
+            <tr><td>本地化</td><td><span class="st no">缺失</span></td><td>无 .xcstrings / .lproj</td></tr>
+            <tr><td>iCloud 同步 / 备份</td><td><span class="st no">缺失</span></td><td>仅本机；无恢复入口</td></tr>
+            <tr><td>外部打开 / 拖放</td><td><span class="st no">缺失</span></td><td>无 DocumentTypes / onOpenURL</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 05 -->
+    <section id="gaps">
+      <h2><span class="num">05</span>未完成 / 有缺口清单</h2>
+      <p class="dek">按「对读者的实际影响」定级，而不是按实现难度。P0 是现在就会伤到核心体验或稳定性的；P1 是完成度明显低于 Books 的；P2 是拖慢迭代与发布的。</p>
+
+      <h3 id="gaps-p0">P0 · 核心体验与稳定性</h3>
+
+      <article class="gap p0">
+        <header><span class="badge">P0-1</span><h3>阅读器内没有排版与主题的即时入口（Aa）</h3><span class="tag">阅读器 / 交互</span></header>
+        <p>读者想调字号、行距、纸色或切深浅，只能退出阅读器 → 设置 → 文字排版 / 阅读背景 → 再重新打开书。Books 把这件事压缩成阅读页上一个「Aa」按钮 + 一张半屏面板，改完立即重排、不丢位置。</p>
+        <p class="ev"><b>证据：</b><span class="path">Views/BookContentUI/BookContent.swift</span> 的浮动控件只有搜索、书签、目录、关闭四个按钮（第 333–377 行）；全文件没有对 <code>fontSize</code> / <code>readingBackground</code> 的任何写入口。</p>
+        <p class="fix">把「文字排版 + 阅读背景」两组控件抽成可复用的 SwiftUI 面板，以 detent sheet 从阅读器呈现；写入仍走 <code>appSettings()</code> 与 <code>.appSettingsDidChange</code>，复用现有重排锚点，避免新开一套排版状态。</p>
+      </article>
+
+      <article class="gap p0">
+        <header><span class="badge">P0-2</span><h3>正文内链与脚注不可点击</h3><span class="tag">解析 / 阅读</span></header>
+        <p>大量非虚构类 EPUB 用「正文上标 (3) → 章末注释」组织内容。当前解析把 <code>&lt;a&gt;</code> 归入 <code>inlineTags</code>，只拼接其文本，<code>href</code> 被直接丢弃，于是所有脚注、尾注、章内交叉引用都变成不可交互的纯文字。</p>
+        <p class="ev"><b>证据：</b><span class="path">Services/TextPagelization/ChapterHTMLParser.swift:145</span> 的 <code>inlineTags</code> 含 <code>"a"</code>；<code>emitTextContainer</code> 对行内标签只做 <code>buffer += node.text</code>，没有保留链接目标。</p>
+        <p class="fix">在 <code>ChapterBlock</code> 增加 link run（range + target），排版时写入 <code>.link</code> 属性；点击用现有 <code>ChapterAnchor</code> + fragment 跳转链路落到目标章节的字符偏移，并提供「返回上一处」的轻量栈。外链走 <code>openURL</code> 前先做 scheme 白名单。</p>
+      </article>
+
+      <article class="gap p0">
+        <header><span class="badge">P0-3</span><h3>开发者入口对普通用户可见，且含不可逆的清库操作</h3><span class="tag">发布 / 数据安全</span></header>
+        <p>「设置 → 性能优化」是一个顶层条目，点进去只有「调试 → 实验性功能」；实验性功能页里挂着解析调试，以及一键「清除所有书籍数据」——清空书籍、进度、阅读时长与排版缓存，且明确不可撤销。这不是开发者选项，是摆在用户面前的地雷。</p>
+        <p class="ev"><b>证据：</b><span class="path">Views/Settings/设置分项/6 System/性能优化.swift</span> 整个页面只有一个 Section；<span class="path">DevOptionLinks/ExperimentalFeatures.swift:64</span> 的 destructive 按钮无 <code>#if DEBUG</code> 包裹。对照：<span class="path">存储管理.swift:360</span> 的目录浏览器已正确用 <code>#if DEBUG</code> 门控。</p>
+        <p class="fix">把「性能优化」整项移入 <code>#if DEBUG</code>，或在发布配置中从设置路由表移除；清库按钮即使保留也必须要求二次输入确认，而不是一次 alert。</p>
+      </article>
+
+      <article class="gap p0">
+        <header><span class="badge">P0-4</span><h3>长书内存无上限，正文图片全分辨率解码</h3><span class="tag">性能 / 稳定</span></header>
+        <p><code>PaginationCache</code> 的内存层是 <code>[PaginationKey: ChapterLayout]</code>，只写不淘汰；每个 <code>ChapterLayout</code> 持有整章 <code>NSTextStorage</code>，图片以 <code>NSTextAttachment</code> 形式挂在其中。读者从头读到尾，等于把整本书的富文本和插图都留在内存里。工程里也没有任何 <code>didReceiveMemoryWarning</code> 处理。</p>
+        <p class="ev"><b>证据：</b><span class="path">UIkit Composer/PVC/PaginationCache.swift:143–163</span>（<code>memory[key] = layout</code>，全文件无容量判断）；<span class="path">Services/TextPagelization/ChapterTypography.swift:580</span>（<code>UIImage(contentsOfFile:)</code> 后直接挂 attachment）；全工程 <code>didReceiveMemoryWarning</code> 命中 0 处。</p>
+        <p class="fix">给内存层加 LRU 上限（按章数或估算字节数），淘汰时保留磁盘层；图片改为 ImageIO 降采样到版心像素尺寸再入 attachment；在 <code>MainViewController</code> 实现内存警告回调，清空非当前章的内存 layout。这三步都不改数据模型，风险可控。</p>
+      </article>
+
+      <h3 id="gaps-p1">P1 · 体验完整性</h3>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-1</span><h3>查词、翻译、选中搜索缺失</h3><span class="tag">阅读器</span></header>
+        <p>选中文字后的编辑菜单只有：标注样式、标注颜色、添加标注、添加/编辑笔记、复制、分享、移除标注。没有「查询」「翻译」「在书中搜索」，也没有调用系统词典。</p>
+        <p class="ev"><b>证据：</b><span class="path">MainViewController.swift:3532–3700</span> 的 <code>editMenuInteraction(menuFor:)</code> 构建了完整菜单，未包含 <code>UIReferenceLibraryViewController</code> 或 <code>Translation</code> 相关动作；全工程 <code>UIReferenceLibrary</code> 命中 0。</p>
+        <p class="fix">在菜单里加「查询」（<code>UIReferenceLibraryViewController.dictionaryHasDefinition</code> 预判）、「翻译」（<code>TranslationSession</code>，iOS 18+）、「在书中搜索」（把选区文本灌进现有搜索 sheet）。三者都复用现有选中态与菜单退场时序。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-2</span><h3>没有朗读 / TTS</h3><span class="tag">阅读器</span></header>
+        <p>Books 的「朗读屏幕」对手动排版的正文支持有限，而本项目正文是自绘 TextKit，系统朗读屏幕只能依赖无障碍元素逐段读，缺少播放/暂停/语速/自动翻页的控制。</p>
+        <p class="ev"><b>证据：</b>全工程 <code>AVSpeechSynthesizer</code> / <code>AVSpeech</code> 命中 0；<code>ReaderAccessibilityText</code> 只产出 VoiceOver 元素，不驱动语音合成。</p>
+        <p class="fix">以「当前页可见段落」为朗读单元，<code>AVSpeechSynthesizer</code> 逐段读，读完自动翻页；复用 <code>ReaderAccessibilityText</code> 的段落切分，避免再造一套文本抽取。控制条做成阅读器底部的轻量条，遵循 Reduce Motion 与后台音频策略。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-3</span><h3>无 iCloud 同步，也无本地备份 / 恢复</h3><span class="tag">数据 / 平台</span></header>
+        <p>阅读位置、书签、标注、书单、阅读时长全部只在本机。换设备、重装、误删书都不可恢复；「备份与恢复」「云端同步」两个设置页曾在工程里，但只是没有实现的空壳，已于 2026-11-20 移到 <code>.removed-sync-backup-20261120/</code>。</p>
+        <p class="ev"><b>证据：</b>全工程 <code>CloudKit</code> / <code>NSUbiquitous</code> 命中 0；工程根目录存在被移除的 <span class="path">.removed-sync-backup-20261120/云端同步.swift</span> 与 <span class="path">备份与恢复.swift</span>，内部按钮实现均为空注释。</p>
+        <p class="fix">分两步：先做「导出/导入阅读数据包」（JSON + 书籍清单，落到 Files），解决重装与迁移；再做 CloudKit 同步。同步键用 <code>bookKey</code> + 内容哈希，冲突按「最后修改时间 + 字段级合并」，不要整库覆盖。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-4</span><h3>书库缺少经营能力：筛选、批量、已读、导出</h3><span class="tag">书库</span></header>
+        <p>书架只有网格 + 排序 + 导入。没有「全部 / 未读 / 已读」筛选，没有编辑模式与批量删除，没有「标记为已读/未读」，也不能把原始 <code>.epub</code> 分享出去。书多起来之后，用户只能一本一本长按。</p>
+        <p class="ev"><b>证据：</b><span class="path">Views/TabViews/AppToolbar.swift</span> 的 Library 只有排序与导入两个按钮；全工程 <code>EditMode</code> / <code>selectedBooks</code> / <code>isSelecting</code> 命中 0；<code>BookCard</code> 的 contextMenu 只有收藏、加书单、存封面、编辑、删除。</p>
+        <p class="fix">先加筛选（按 <code>readingProgress</code> 与 <code>progressRecords</code> 计算，不新增字段），再加编辑模式与批量删除（复用现有五条删除入口的清理逻辑），最后补「标记已读」与文件导出（<code>ShareLink</code> 指向备份目录里的原始 epub）。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-5</span><h3>元数据解析了却丢掉了大半</h3><span class="tag">书库 / 数据</span></header>
+        <p><code>OPFMetadata</code> 已经解析出 <code>languages</code>、<code>description</code>、<code>subjects</code>、<code>date</code>、<code>rights</code>、<code>contributors</code>，但 <code>bookItem</code> 只落书名、作者、出版社、封面与导入哈希。于是没有简介页、没有语言/主题筛选、没有系列归组，书籍详情页实际上只有三行字。</p>
+        <p class="ev"><b>证据：</b><span class="path">Services/parseFunctions/OPF/OPFMetadata.swift:15–35</span> 的字段清单 vs <span class="path">Models/UserDataModel/BookModel.swift</span> 的存储字段；<code>BookMetadataEditor</code> 只编辑 title/author/publisher/cover。</p>
+        <p class="fix">新增 <code>bookItem</code> 字段（String? / [String]）需要一次 V4 schema；可以先把 description/language/subjects 以 JSON 存进一个 <code>metadataJSON</code> 字段，避免频繁迁移。详情页再按需展开。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-6</span><h3>没有本地化，界面中英混排</h3><span class="tag">国际化</span></header>
+        <p>工程 <code>knownRegions</code> 只有 <code>en</code> 与 <code>Base</code>，没有 <code>.xcstrings</code> / <code>.lproj</code>。界面主体是中文，但书库/搜索/书单等位置仍散落 32 条英文文案（Library、Home、Sort、Import Book、Search...、No books yet、New Collection…）。设置里的「界面语言」已作为死字段下线。</p>
+        <p class="ev"><b>证据：</b><span class="path">project.pbxproj:95–98</span>；<span class="path">TabScreens.swift:258</span> 的 <code>prompt: Text("Search...")</code>；<span class="path">AppToolbar.swift</span> 的 <code>Label("Import Book")</code> / <code>Picker("Sort by")</code>。</p>
+        <p class="fix">先把所有用户可见字符串收进 String Catalog（中文为 development language），英文文案统一改为中文或双语 key；再决定是否做英文版本。不要恢复一个「只写不读」的语言选择器。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-7</span><h3>无法从系统「用 Mini Read 打开」EPUB</h3><span class="tag">平台集成</span></header>
+        <p>应用内可以 <code>fileImporter</code> 选书，但 Info.plist 没有 <code>CFBundleDocumentTypes</code>，也没有 <code>onOpenURL</code> 或拖放支持。用户在 Files、邮件、Safari 下载完一本 EPUB，分享面板里找不到 Mini Read；iPad 上也不能把文件拖进书架。</p>
+        <p class="ev"><b>证据：</b><span class="path">Mini-Read-Info.plist</span> 只有 <code>UIAppFonts</code> 与 <code>UIApplicationSceneManifest</code>；全工程 <code>onOpenURL</code> / <code>dropDestination</code> / <code>onDrop</code> 命中 0。</p>
+        <p class="fix">声明 <code>org.idpf.epub-container</code> 文档类型并设为「Alternate/Owner」，在 <code>Mini_ReadApp</code> 加 <code>onOpenURL</code> 走现有导入链路；iPad 加 <code>dropDestination(for: URL.self)</code>，复用同一个导入队列与去重逻辑。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-8</span><h3>标签栏对 VoiceOver 只暴露符号名</h3><span class="tag">无障碍</span></header>
+        <p>四个 tab 都是 <code>Tab("", systemImage: …)</code>，没有 <code>accessibilityLabel</code>。读屏用户听到的是 “house”“books.vertical”“gear”“magnifyingglass”，而不是「首页」「书库」「设置」「搜索」。</p>
+        <p class="ev"><b>证据：</b><span class="path">Views/TabViews/iPhoneOSTabs.swift:25–37</span> 与 <span class="path">iPadOSTabs.swift:28–40</span>，两个文件均无 <code>accessibilityLabel</code>。</p>
+        <p class="fix">保留视觉上的空标题，但给每个 <code>Tab</code> 加 <code>.accessibilityLabel("首页")</code> 等；或改用 <code>Label</code> 并配合 <code>.labelStyle(.iconOnly)</code>。这是低成本、高收益的一处修正。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-9</span><h3>出版社排版被抹平：CSS、内嵌字体、表格、竖排</h3><span class="tag">排版保真</span></header>
+        <p>解析层完全不读 <code>&lt;link rel="stylesheet"&gt;</code>，也不处理 <code>@font-face</code>；表格单元格被当普通段落；没有竖排。诗歌的缩进、书信的右对齐、代码块的等宽、首字下沉、注音 ruby 之外的排版语义都会丢失。统一排版是产品选择，但「所有书都长一样」与「尊重这本书的版式」之间还缺一个开关。</p>
+        <p class="ev"><b>证据：</b><span class="path">ChapterHTMLParser.swift:175–205</span> 的块级 switch 只处理 h1–h6/p/blockquote/li/ul/ol/dl/hr/img，其余容器递归或拍平；全工程无 CSS 解析（<code>.css</code> 仅出现在死代码 <code>ContentProvider.swift</code> 的示例 HTML 里）。</p>
+        <p class="fix">短期：识别 <code>text-align</code>/<code>font-style</code>/<code>font-weight</code> 三类最影响语义的 class，做一个「出版商样式」开关；长期：接一个轻量 CSS 解析器，把可映射的属性折进 <code>ChapterTypography</code>。竖排是独立大工程，不要混在这一次做。</p>
+      </article>
+
+      <article class="gap p1">
+        <header><span class="badge">P1-10</span><h3>插图无法点开查看</h3><span class="tag">阅读器</span></header>
+        <p>插图只能按版心宽度显示，点击没有放大、缩放、保存。图册、漫画、地图类 EPUB 的阅读体验会明显低于 Books。</p>
+        <p class="ev"><b>证据：</b><span class="path">ChapterTypography.swift:561–598</span> 只构造固定 bounds 的 <code>NSTextAttachment</code>；<code>TextRenderView</code> 没有图片点击路由。</p>
+        <p class="fix">给图片附件加自定义属性（源 URL），点按命中后用 <code>fullScreenCover</code> 呈现可缩放查看器（<code>UIScrollView</code> + 双击缩放），并补 VoiceOver 的 alt 文案与「保存到照片」。</p>
+      </article>
+
+      <h3 id="gaps-p2">P2 · 工程质量与发布</h3>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-1</span><h3>没有测试 target，验证资产停留在工程外</h3><span class="tag">质量</span></header>
+        <p>PROMPT.md 的 P1-4 仍未做：<code>project.pbxproj</code> 只有一个 application target。历史上为搜索、锚点、分页写的 90 多条断言都在 <code>record-evidence/</code> 的独立 harness 里，没有沉淀成可持续运行的测试。</p>
+        <p class="ev"><b>证据：</b>pbxproj 仅一个 <code>PBXNativeTarget</code>（application）；<code>record-evidence/</code> 下有 9 个阶段的独立 harness（p01…p16），但都不在 app target 内。</p>
+        <p class="fix">先建 Unit Test target，把纯逻辑优先入测：<code>SearchText</code> 归一化、<code>ChapterSearch.pageIndex</code> 二分、<code>LibrarySortOption.ordered</code>、<code>ReaderTypeScale</code>、<code>EPUBPath.relativePath</code>、<code>PageTurnStyleResolver</code>。这些都不依赖 UIKit 视图，迁移成本最低。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-2</span><h3>没有版本控制，只有每日 zip 备份</h3><span class="tag">工程</span></header>
+        <p>项目目录不是 git 仓库（父目录也不是），历史版本靠 <code>Mini Read1129.zip</code> 这类整包备份。无法 diff、无法 blame、无法回滚单文件，也无法做 code review；多人协作或上线后热修复都会很吃力。</p>
+        <p class="ev"><b>证据：</b><code>git status</code> 返回 <code>not a git repository</code>；上级目录只有 11 个日期命名的 zip（16–46 MB）。</p>
+        <p class="fix">立即 <code>git init</code>，加 <code>.gitignore</code>（<code>DerivedData</code>、<code>.DS_Store</code>、<code>record-evidence</code> 的大图、<code>*.zip</code>），把当前状态作为首个 commit；之后每个阶段一个 commit，tag 对应 zip 备份。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-3</span><h3>阅读器容器是 3,791 行单体，调试输出与致命错误偏多</h3><span class="tag">可维护性</span></header>
+        <p><code>MainViewController</code> 同时承担分页、手势、编辑菜单、进度写回、标注投影、搜索宿主、音量键翻页等职责。全工程 59 处 <code>print</code>、10 处 <code>fatalError</code>——后者全部落在 UIKit 的 <code>init(coder:)</code> 路径上，正常流程不会触发，但仍是归档前应收掉的噪音。</p>
+        <p class="ev"><b>证据：</b><span class="path">UIkit Composer/PVC/MainViewController.swift</span> 3,791 行、39 个 MARK 分区；<code>grep</code> 统计 59 / 10。</p>
+        <p class="fix">不要为了「架构好看」整体重写。按现有 MARK 边界逐步抽协调者：先把「搜索宿主」与「标注投影」抽成独立对象（它们已有清晰协议），再把「翻页手势」抽成 gesture controller。每次抽取都以现有 harness 回归。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-4</span><h3>构建配置自相矛盾</h3><span class="tag">发布</span></header>
+        <p>项目级部署目标是 iOS 26.5，target 级是 18.5；<code>GENERATE_INFOPLIST_FILE</code> 与自定义 <code>INFOPLIST_FILE</code> 同时为 YES；显示名是「Mini Read 6」，带一个像调试版本号的后缀。三者都会在归档/上架时制造困惑。</p>
+        <p class="ev"><b>证据：</b><span class="path">project.pbxproj:190 / 248</span>（26.5）vs <span class="path">:277 / :314</span>（18.5）；<span class="path">:267–268 / :304–305</span>；<span class="path">:269 / :306</span>。</p>
+        <p class="fix">统一项目级与 target 级部署目标（建议 18.5，保留 iOS 26 的 <code>if #available</code> 分支）；二选一：要么全用生成 plist + <code>INFOPLIST_KEY_*</code>，要么全用自定义 plist；显示名改成正式名。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-5</span><h3>应用图标回退不完整</h3><span class="tag">发布</span></header>
+        <p>工程只有 Icon Composer 的 <code>miniread.icon</code>，没有 <code>AppIcon.appiconset</code>。构建产物里只有 <code>miniread60x60@2x.png</code> 与 <code>miniread76x76@2x~ipad.png</code>，缺 iPhone 的 60@3x、iPad 的 83.5@2x，以及 App Store 的 1024 营销图。</p>
+        <p class="ev"><b>证据：</b><span class="path">Mini Read/Resources/miniread.icon</span> 只有 <code>icon.json</code> + 一张背景图；<code>Assets.xcassets</code> 无 AppIcon；已构建 <code>Mini Read.app</code> 内仅两个尺寸。</p>
+        <p class="fix">补一套 <code>AppIcon.appiconset</code>（至少 1024、180、167、152、120），或在 Icon Composer 中补齐所有平台槽位并验证 iOS 18 设备上的实际图标。归档前用 Xcode Organizer 的图标校验过一遍。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-6</span><h3>383 行零引用死代码</h3><span class="tag">清理</span></header>
+        <p><code>BootSplash.swift</code>（18 行，Hello World）、<code>ContentProvider.swift</code>（79 行，硬编码小说片段）、<code>AnnotationListView.swift</code>（136 行，无任何引用）、<code>FlipTransitionExampleView.swift</code>（150 行，示例页）。它们会增加编译时间、误导后来者，也会让「这个功能是不是没接上」的判断变难。</p>
+        <p class="ev"><b>证据：</b>四个文件均只有自身命中；<code>AnnotationListView</code> 的注释仍指向已删除的全局笔记页。</p>
+        <p class="fix">直接删除前三者；<code>FlipTransitionExampleView</code> 若作为组件演示要保留，就移进 DEBUG-only 的 Preview 目录。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-7</span><h3>星空背景的定时器与动态效果</h3><span class="tag">性能 / 无障碍</span></header>
+        <p><code>StarryBackgroundView</code> 用 <code>Timer.publish(every: 1/60)</code> 驱动 100 颗星，另有一个 4 秒的 <code>Timer.scheduledTimer</code> 生成流星；后者没有被保存、也没有 <code>invalidate</code>，视图消失后仍会触发。整个文件没有判断 Reduce Motion。</p>
+        <p class="ev"><b>证据：</b><span class="path">Views/BackgroundTheme/StarBackground.swift:13</span>、<span class="path">:134</span>；全文件无 <code>reduceMotion</code> / <code>invalidate</code>。</p>
+        <p class="fix">先确认它是否仍被使用（若否，删除）；若保留，改用 <code>TimelineView(.animation)</code> 或 CADisplayLink 并在 <code>onDisappear</code> 停；Reduce Motion 下退化为静态星空；流星定时器持有一个可取消的句柄。</p>
+      </article>
+
+      <article class="gap p2">
+        <header><span class="badge">P2-8</span><h3>Swift 6 并发告警与归档安全等级</h3><span class="tag">未来兼容</span></header>
+        <p>类型检查 0 error，但 16 条去重 warning 中有多条明确写着「this is an error in the Swift 6 language mode」：MainActor 隔离的静态方法在非隔离上下文调用、<code>Codable</code> 一致性跨隔离使用等。另有 <code>PaginationCache</code> 解档使用 <code>requiringSecureCoding: false</code>。</p>
+        <p class="ev"><b>证据：</b>类型检查原始输出 32 行 / 去重 16 条；<span class="path">PaginationCache.swift:234</span>。</p>
+        <p class="fix">在切 Swift 6 之前逐个收口：把纯函数与值类型标 <code>nonisolated</code>，把跨隔离的 <code>Codable</code> 类型移出 MainActor，归档改为 <code>requiringSecureCoding: true</code> 并提供 allowed class 列表。不要一次性开 Swift 6 模式。</p>
+      </article>
+    </section>
+
+    <!-- 06 -->
+    <section id="books">
+      <h2><span class="num">06</span>Apple Books 对照</h2>
+      <p class="dek">对照的是「读者会拿来做比较的那几件事」，不是界面像素。✅ 持平或更好；🟡 能用但有明显限制；❌ 对方有、这边没有。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>能力</th><th>Mini Read</th><th>Apple Books</th><th>差距判断</th></tr></thead>
+          <tbody>
+            <tr><td>EPUB 2/3 解析与目录</td><td><span class="st ok">✅</span></td><td><span class="st ok">✅</span></td><td>持平；nav/NCX/spine 三路兜底甚至更稳</td></tr>
+            <tr><td>出版社排版保真（CSS/字体/表格）</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td><b>明显差距</b>：所有书被统一排版</td></tr>
+            <tr><td>分页与位置恢复</td><td><span class="st ok">✅</span></td><td><span class="st ok">✅</span></td><td>持平；字符锚点方案正确</td></tr>
+            <tr><td>翻页动画</td><td><span class="st part">🟡</span></td><td><span class="st ok">✅</span></td><td>有卷曲/连续滑动，缺离散滑动</td></tr>
+            <tr><td>阅读器内 Aa / 主题 / 亮度</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td><b>核心差距</b>：改排版要退出阅读器</td></tr>
+            <tr><td>书签 / 高亮 / 笔记</td><td><span class="st ok">✅</span></td><td><span class="st ok">✅</span></td><td>持平；4 样式 × 5 色</td></tr>
+            <tr><td>全文搜索</td><td><span class="st ok">✅</span></td><td><span class="st ok">✅</span></td><td>持平；结果带上下文与页码</td></tr>
+            <tr><td>查词 / 翻译 / 选中搜索</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td><b>核心差距</b></td></tr>
+            <tr><td>朗读 / 有声</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td>明显差距</td></tr>
+            <tr><td>脚注 / 内链跳转</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td><b>核心差距</b>：非虚构类刚需</td></tr>
+            <tr><td>目录 / 进度 / 剩余时间</td><td><span class="st part">🟡</span></td><td><span class="st ok">✅</span></td><td>有页码与百分比，无「本章还剩 N 页 / N 分钟」</td></tr>
+            <tr><td>书库组织（书单/排序/筛选/批量）</td><td><span class="st part">🟡</span></td><td><span class="st ok">✅</span></td><td>书单与排序完整，缺筛选/批量/已读</td></tr>
+            <tr><td>元数据与书籍详情</td><td><span class="st part">🟡</span></td><td><span class="st ok">✅</span></td><td>仅三字段 + 封面，无简介/系列</td></tr>
+            <tr><td>阅读统计</td><td><span class="st ok">✅</span></td><td><span class="st part">🟡</span></td><td>本项目更强（趋势/时段/作者/洞察）</td></tr>
+            <tr><td>跨设备同步</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td><b>核心差距</b></td></tr>
+            <tr><td>无障碍（正文层）</td><td><span class="st ok">✅</span></td><td><span class="st ok">✅</span></td><td>持平；VO + Dynamic Type + Reduce Motion</td></tr>
+            <tr><td>本地化</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td>明显差距；中英混排</td></tr>
+            <tr><td>格式广度（PDF / 有声 / 样本）</td><td><span class="st no">❌</span></td><td><span class="st ok">✅</span></td><td>战略差距；当前只做 EPUB 是合理取舍</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout info">
+        <h4>判断</h4>
+        <p>在「读一本普通小说」这条主路径上，Mini Read 已经接近 Books：分页稳、位置准、标注与搜索完整、排版可调。差距集中在两类书与两类动作上——<b>带脚注/插图/复杂版式的书</b>，以及<b>调排版、查词、听书、换设备</b>这四个动作。前者是解析深度，后者是阅读器控制层。</p>
+      </div>
+    </section>
+
+    <!-- 07 -->
+    <section id="hig">
+      <h2><span class="num">07</span>HIG 与工程质量</h2>
+      <p class="dek">评分不是打分游戏，而是指出下一轮该往哪投入。内容优先与失败可恢复已经做得很好；包容性与性能是短板。</p>
+
+      <div class="scores">
+        <div class="score"><span>内容优先</span><span class="bar"><i style="width:92%"></i></span><span class="v">9.2</span></div>
+        <div class="score"><span>一致性</span><span class="bar"><i style="width:84%"></i></span><span class="v">8.4</span></div>
+        <div class="score"><span>可预测性</span><span class="bar"><i style="width:85%"></i></span><span class="v">8.5</span></div>
+        <div class="score"><span>包容性 / 无障碍</span><span class="bar"><i style="width:78%"></i></span><span class="v">7.8</span></div>
+        <div class="score"><span>反馈与动效</span><span class="bar"><i style="width:88%"></i></span><span class="v">8.8</span></div>
+        <div class="score"><span>失败可恢复</span><span class="bar"><i style="width:90%"></i></span><span class="v">9.0</span></div>
+        <div class="score"><span>性能与内存</span><span class="bar"><i style="width:68%"></i></span><span class="v">6.8</span></div>
+        <div class="score"><span>隐私与数据安全</span><span class="bar"><i style="width:94%"></i></span><span class="v">9.4</span></div>
+        <div class="score"><span>可维护性</span><span class="bar"><i style="width:62%"></i></span><span class="v">6.2</span></div>
+        <div class="score"><span>发布就绪度</span><span class="bar"><i style="width:58%"></i></span><span class="v">5.8</span></div>
+      </div>
+
+      <h3>做得好的地方</h3>
+      <ul>
+        <li><b>失败可恢复：</b>容器打不开不再 <code>fatalError</code>，而是错误页 + 重试 + 只读模式 + 导出诊断；导入失败按原因分文案；阅读器加载失败有重试与移除出口。</li>
+        <li><b>状态唯一真值：</b><code>appSettings()</code> 收敛重复设置行；<code>LibrarySortOption</code> 收敛排序；<code>ReaderChrome</code> 收敛页码/标题几何；<code>PageTurnStyleResolver</code> 收敛偏好与生效值。这些都是在消灭「两套真值」，方向正确。</li>
+        <li><b>无障碍不是补丁：</b>正文按段落产出 <code>UIAccessibilityElement</code>，图片读 alt，标注可激活，Dynamic Type 用乘法而非加法，Reduce Motion 影响翻页与转场。这些细节说明设计时就想到了。</li>
+        <li><b>隐私克制：</b>不做跟踪、不收集数据，唯一的网络请求只带静态 UA；隐私清单只声明实际使用的 API。</li>
+      </ul>
+
+      <h3>拖后腿的地方</h3>
+      <ul>
+        <li><b>内存策略缺一层：</b>VC 有 LRU，layout 没有；图片没有降采样；没有内存警告处理。这是当前最可能造成线上崩溃的一条链路。</li>
+        <li><b>发布面没有收口：</b>开发入口、显示名、图标、部署目标、双 plist 开关，都是「再改一行就好」但一直没改的事。</li>
+        <li><b>验证不可持续：</b>没有测试 target，所有回归靠一次性 harness 与人工截图。功能越多，这一步越贵。</li>
+        <li><b>可访问性的最后一公里：</b>正文层做得很好，但标签栏只读符号名、界面中英混排，说明「应用外壳」还没有按同一标准过一遍。</li>
+      </ul>
+    </section>
+
+    <!-- 08 -->
+    <section id="verify">
+      <h2><span class="num">08</span>验证结果</h2>
+      <p class="dek">以下是本次实际执行过的验证，以及明确没有验证的部分。没有验证的，不写成「通过」。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>项目</th><th>方法</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td>全局类型检查</td><td>PROMPT.md 配方：<code>swiftc -typecheck</code>，<code>-default-isolation MainActor</code>，iOS 18.5 模拟器 SDK，148 个文件</td><td><b>0 error</b>；原始 32 行 warning / 去重 16 条，与 P1-5 记录的基线一致，无新增</td></tr>
+            <tr><td>设置字段消费方</td><td>脚本提取 62 个属性，排除模型/配置文件/schema 后统计引用</td><td>11 个零引用，全部是注释中已声明的下线字段；无「活开关」</td></tr>
+            <tr><td>工程 target</td><td>解析 <code>project.pbxproj</code></td><td>仅 1 个 application target，无 Unit/UI Test</td></tr>
+            <tr><td>本地化资源</td><td>查找 <code>.xcstrings</code> / <code>.lproj</code>；读 <code>knownRegions</code></td><td>无；仅 <code>en</code> / <code>Base</code></td></tr>
+            <tr><td>隐私清单</td><td>读 <code>PrivacyInfo.xcprivacy</code></td><td>存在；只声明 UserDefaults 与 DiskSpace，理由码完整</td></tr>
+            <tr><td>图标产物</td><td>检查 <code>Mini Read.app</code> 内 png 与 <code>CFBundleIcons</code></td><td>仅 60@2x 与 76@2x，回退不完整</td></tr>
+            <tr><td>死代码</td><td>逐文件反查引用</td><td>4 个文件 / 383 行零引用</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <h4>本次没有验证的部分</h4>
+        <p>真机上的 VoiceOver 实听、点击流与手势链路、Jetsam 实际阈值、App Store 归档与图标校验、iOS 18 设备上的图标显示、iCloud/同步（功能不存在）。报告中的性能风险来自代码路径与数据结构的推断，不是实测崩溃日志；建议按 P0-4 的修法先做压力测试（一本 300 章、含 50 张插图的 EPUB，连续阅读 60 分钟，观察 <code>phys_footprint</code>）。</p>
+      </div>
+    </section>
+
+    <!-- 09 -->
+    <section id="roadmap">
+      <h2><span class="num">09</span>路线图</h2>
+      <p class="dek">顺序按「止血 → 核心体验 → 经营能力 → 平台底座」排。前两批不改数据模型，可以快速上线；第三批开始涉及 schema 与系统集成，需要预留迁移与回归时间。</p>
+
+      <div class="phase">
+        <div class="when">第 0 批<br>止血</div>
+        <div>
+          <h4>发布面与稳定性，先做这一批</h4>
+          <ul>
+            <li>开发入口 <code>#if DEBUG</code> 门控；清库按钮加二次确认（P0-3）。</li>
+            <li>给 <code>PaginationCache</code> 加内存上限与内存警告清理；正文图片改 ImageIO 降采样（P0-4）。</li>
+            <li>标签栏补 <code>accessibilityLabel</code>（P1-8）。</li>
+            <li>统一部署目标、plist 开关、显示名；补 AppIcon 回退（P2-4 / P2-5）。</li>
+            <li><code>git init</code> + 首个 commit（P2-2）。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="when">第 1 批<br>核心体验</div>
+        <div>
+          <h4>把「读」这件事补完整</h4>
+          <ul>
+            <li>阅读器内 Aa 面板：字号/行距/边距/纸色/深浅，复用现有设置与重排锚点（P0-1）。</li>
+            <li>正文链接与脚注跳转，带返回栈（P0-2）。</li>
+            <li>选中菜单加查询 / 翻译 / 在书中搜索（P1-1）。</li>
+            <li>插图点开查看与缩放（P1-10）。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="when">第 2 批<br>书库经营</div>
+        <div>
+          <h4>让书多起来之后仍然好用</h4>
+          <ul>
+            <li>筛选（全部/未读/已读）+ 编辑模式 + 批量删除（P1-4）。</li>
+            <li>标记已读/未读；原始 EPUB 导出/分享（P1-4）。</li>
+            <li>元数据扩展：简介、语言、主题、系列；详情页（P1-5，可能需要 V4 schema）。</li>
+            <li>Document Types + <code>onOpenURL</code> + iPad 拖放（P1-7）。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="when">第 3 批<br>平台底座</div>
+        <div>
+          <h4>补齐长期能力</h4>
+          <ul>
+            <li>测试 target：先迁纯逻辑断言，再接 UI 冒烟（P2-1）。</li>
+            <li>朗读/TTS（P1-2）。</li>
+            <li>本地备份/恢复 → iCloud 同步（P1-3）。</li>
+            <li>本地化：String Catalog + 中英混排清理（P1-6）。</li>
+            <li>Swift 6 并发收口与归档安全等级（P2-8）。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout">
+        <h4>不建议现在做的</h4>
+        <p>竖排/直排、PDF、有声书、书城/OPDS、阅读目标。它们要么是独立大工程，要么需要产品定义；在当前阶段做，会稀释前四批的收益。尤其是「阅读目标」——工程里刻意没有这份数据，先造目标再画进度环，是在用精确图形讲一个编出来的故事。</p>
+      </div>
+    </section>
+
+    <!-- 10 -->
+    <section id="boundary">
+      <h2><span class="num">10</span>分析边界</h2>
+      <p>本报告基于当前工作区的源码、资源与一份 11-23 的构建产物；<code>record-evidence/</code> 中的历史 harness 未逐个重跑。性能判断来自代码路径与数据结构（无上限字典、全分辨率解码、无内存警告处理），不是 Instruments 实测；真机 VoiceOver、点击流与 App Store 归档未验证。若后续补了这些证据，P0-4 的定级可能需要上调或下调。</p>
+      <p>另外，报告把「统一排版」视为产品选择而非缺陷，因此把 CSS/内嵌字体放在 P1-9 而不是 P0；如果产品的目标读者是学术/技术书，这一条应升到 P0。</p>
+
+      <div class="foot">
+        <p>Mini Read 项目全面分析报告 · 2026-12-02 · 基于 148 个 Swift 文件 / 40,798 行代码</p>
+        <p>上一版：<span class="path">项目全面分析报告-2026-11-29.html</span>（已被本文件取代，保留作历史对照）</p>
+        <p>验证口径：<code>swiftc -typecheck</code>，iOS 18.5 模拟器 SDK，0 error / 32 行 warning（去重 16 条）</p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(function(){
+  var bar = document.getElementById('bar');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  var sections = links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  function onScroll(){
+    var h = document.documentElement;
+    var max = h.scrollHeight - h.clientHeight;
+    var y = h.scrollTop || document.body.scrollTop;
+    if (bar) bar.style.width = (max > 0 ? (y / max * 100) : 0) + '%';
+    var idx = 0;
+    for (var i = 0; i < sections.length; i++){
+      if (sections[i] && sections[i].getBoundingClientRect().top <= 120) idx = i;
+    }
+    links.forEach(function(a, i){ a.classList.toggle('active', i === idx); });
+  }
+  document.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+})();
+</script>
+</body>
+</html>
