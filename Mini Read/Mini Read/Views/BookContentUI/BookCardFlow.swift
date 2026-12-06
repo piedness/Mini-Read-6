@@ -43,6 +43,15 @@ struct BookCardFlowView: View {
     /// 换位是布局重排而非位移叙事，两套时长没有可感知的收益，
     /// 回弹反而会让「排序后卡片落位」显得不稳。
     private var gridAnimation: Animation {
+        Self.gridAnimation(reduceMotion: reduceMotion)
+    }
+
+    /// 同一条曲线的对外入口。
+    ///
+    /// 平台书库页要用它驱动「空态 ↔ 网格」的分支切换：这两个动作在同一次
+    /// 数据变化里发生（导入第一本书），若各写一条曲线，空态退场与卡片入场
+    /// 会差半拍，看起来像两件事先后发生。曲线因此只能有一处定义。
+    static func gridAnimation(reduceMotion: Bool) -> Animation {
         reduceMotion ? .easeOut(duration: 0.15)
                      : .easeOut(duration: 0.25)
     }

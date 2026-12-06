@@ -158,11 +158,19 @@ struct LibraryTabView: View {
         NavigationStack {
             Group {
                 if isRegular {
-                    iPadOSLibraryView(sortOption: currentSortOption, bookCount: items.count)
-                        .appBackground(settings: appSettings, radius: 18)
+                    iPadOSLibraryView(
+                        sortOption: currentSortOption,
+                        bookCount: items.count,
+                        onImport: onImport
+                    )
+                    .appBackground(settings: appSettings, radius: 18)
                 } else {
-                    iPhoneOSLibraryView(sortOption: currentSortOption, bookCount: items.count)
-                        .appBackground(settings: appSettings, radius: 44)
+                    iPhoneOSLibraryView(
+                        sortOption: currentSortOption,
+                        bookCount: items.count,
+                        onImport: onImport
+                    )
+                    .appBackground(settings: appSettings, radius: 44)
                 }
             }
             .modifier(TabNavigationTitle(title: title))

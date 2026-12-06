@@ -141,7 +141,7 @@ final class CoverPageViewController: UIViewController {
                 // 无封面时书名放大到 1.8 倍（纯文字扉页）；有封面时 1.3 倍
                 size: min(bodySize * (hasCoverImage ? 1.3 : 1.8), ReaderTypeScale.maximumFontSize),
                 bold: true,
-                color: background.textTone.inkColor
+                color: background.textTone.bodyInkColor
             )
         }
         if !trimmedAuthor.isEmpty {

@@ -28,15 +28,42 @@ enum ReadingTextTone: String, CaseIterable, Sendable {
     case dark
     case light
 
-    /// 正文颜色。
+    /// 基准墨色（不透明）。
     ///
     /// 刻意不用纯黑 / 纯白：书页上的墨本来就带一点灰，
     /// 高对比的纯黑色在长时间阅读时更扎眼。
+    ///
+    /// - Note: 这是**不透明**的基准色，供界面元素（设置页色卡对勾、加载页文字）
+    ///   与需要实色的场合使用。书页正文请走 `bodyInkColor`——它按
+    ///   `bodyInkDensity` 把墨压淡一档，纸纹能透出来一点，笔画边缘不再"咬"纸。
     var inkColor: UIColor {
         switch self {
         case .dark:  return UIColor(red: 0.106, green: 0.106, blue: 0.118, alpha: 1) // #1B1B1E
         case .light: return UIColor(red: 0.898, green: 0.890, blue: 0.871, alpha: 1) // #E5E3DE
         }
+    }
+
+    /// 正文墨的不透明度。
+    ///
+    /// 0.76：`#1B1B1E` 以 76% 压在默认米白 `#F8F2E8` 上等效 `#504F4E`，
+    /// 对比度 7.4:1，正好落在 WCAG AAA（7:1）的边上；压在偏暗的「雾蓝」
+    /// 纸面上约 6.6:1（仍高于 AA 4.5:1）——纸越暗，同一个浓度看上去越淡，
+    /// 这是预期行为，不是算错。
+    ///
+    /// 下限 0.72（米白上约 6.4:1）：再淡，汉字细笔画在低亮度屏上会先糊。
+    ///
+    /// - Important: 改这个值必须同时 bump
+    ///   `ChapterTypography.contentSchemaVersion`。墨色是排版时写进富文本、
+    ///   再被 `PaginationCache` 落盘的；不换版本号，已读过的章节会从磁盘
+    ///   读回旧墨色，表现就是"改了代码、书里纹丝不动"。
+    static let bodyInkDensity: CGFloat = 0.76
+
+    /// 正文墨色：基准墨按 `bodyInkDensity` 压淡。
+    ///
+    /// 只用于**书页正文**（段落 / 标题 / 引用 / 列表 / 版权页 / 扉页书名）。
+    /// 设置页、加载页等界面元素用 `inkColor`，不该跟着书页浓度一起变淡。
+    var bodyInkColor: UIColor {
+        inkColor.withAlphaComponent(Self.bodyInkDensity)
     }
 
     /// 页眉、页码这类辅助文字：比正文淡一档，拉开层次但不至于看不见。
@@ -99,8 +126,14 @@ enum ReadingTextTone: String, CaseIterable, Sendable {
 /// 想再加一张纹理：把 imageset 丢进 `Assets.xcassets`，在这里补一个 case 即可，
 /// 设置页的网格会自动多出一格。
 enum ReadingPaperPreset: String, CaseIterable, Identifiable, Sendable {
-    case classic   = "PageBackground2.jpg"
-    case parchment = "PaperParchment.jpg"
+    case classic   = "PageBG1.jpg"
+    case parchment = "PageBG2.jpg"
+    case p0214 = "p0214.png"
+    case p0152 = "p0152.png"
+    case p0008 = "p0008.png"
+    case p0218 = "p0218.png"
+    case p0457 = "p0457.png"
+    case p0363 = "p0363.png"
 
     var id: String { rawValue }
 
@@ -108,6 +141,12 @@ enum ReadingPaperPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .classic:   return "经典纸纹"
         case .parchment: return "羊皮纸"
+        case .p0214: return "纸纹 0214"
+        case .p0152: return "纸纹 0152"
+        case .p0008: return "纸纹 0008"
+        case .p0218: return "纸纹 0218"
+        case .p0457: return "纸纹 0457"
+        case .p0363: return "纸纹 0363"
         }
     }
 
@@ -117,7 +156,8 @@ enum ReadingPaperPreset: String, CaseIterable, Identifiable, Sendable {
     /// 采样意味着"首帧先按默认墨色渲染、算完再改"，那会在书页上闪一下。
     var textTone: ReadingTextTone {
         switch self {
-        case .classic, .parchment: return .dark
+        case .classic,.p0214,.p0152,.p0008,.parchment: return .dark
+        case .p0218,.p0457,.p0363 : return .light
         }
     }
 
@@ -129,6 +169,12 @@ enum ReadingPaperPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .classic:   return "#F8F2E8"
         case .parchment: return "#E0C99F"
+        case .p0214: return "#D9DEE8"
+        case .p0152: return "#EFE3CB"
+        case .p0008: return "#DCE4D3"
+        case .p0218: return "#1B1B1E"
+        case .p0457: return "#1B1B1E"
+        case .p0363: return "#1B1B1E"
         }
     }
 }

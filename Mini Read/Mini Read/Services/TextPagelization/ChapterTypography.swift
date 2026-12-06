@@ -162,8 +162,13 @@ enum ChapterTypography {
     /// 无障碍层靠它给标题打 `.header`、给图片报替代描述。旧缓存没有这些属性，
     /// 缓存命中路径读回来会"正文正常、标题不再是标题"，且无法从文本反推——
     /// 因此同样宁可让旧缓存失效一次。
+    /// v5 → v6：正文墨色改为按 `ReadingTextTone.bodyInkDensity` 压淡。
+    /// 富文本里存的是**已上色**的 `.foregroundColor`，不换版本号的话，
+    /// 老缓存会把旧墨色原样读回来，正文看起来"没改过"。
+    /// v6 → v7：墨色浓度再从 0.82 调到 0.76。同一条理由——浓度只活在
+    /// 富文本的颜色属性里，缓存不认识"代码里改了一个 CGFloat"。
     /// 旧版本缓存项届时只是不可达的死文件，由系统缓存压力或「清除缓存」回收。
-    static let contentSchemaVersion = "chapter-blocks-v5"
+    static let contentSchemaVersion = "chapter-blocks-v7"
 
     /// 版权页页首的饰纹行。
     ///
@@ -263,7 +268,7 @@ enum ChapterTypography {
                             .font: bodyFont,
                             .paragraphStyle: style,
                             .kern: config.letterSpacing,
-                            .foregroundColor: config.textTone.inkColor,
+                            .foregroundColor: config.textTone.bodyInkColor,
                             .readerTextRole: ReaderTextRole.listItem.rawValue,
                         ]
                     )
@@ -276,7 +281,7 @@ enum ChapterTypography {
                 let styleAttrs: [NSAttributedString.Key: Any] = [
                     .font: bodyFont,
                     .paragraphStyle: style,
-                    .foregroundColor: config.textTone.inkColor,
+                    .foregroundColor: config.textTone.bodyInkColor,
                     // 图片在 VoiceOver 里应报成"图片 + alt"，而不是一个空段落。
                     .readerTextRole: ReaderTextRole.image.rawValue,
                 ]
@@ -475,7 +480,7 @@ enum ChapterTypography {
                 .font: bodyFont.withSize(isKey ? config.fontSize * 0.92 : config.fontSize * 0.8),
                 .paragraphStyle: style,
                 .kern: config.letterSpacing,
-                .foregroundColor: isKey ? config.textTone.inkColor : config.textTone.secondaryInkColor,
+                .foregroundColor: isKey ? config.textTone.bodyInkColor : config.textTone.secondaryInkColor,
             ]))
         }
         return result
@@ -498,7 +503,7 @@ enum ChapterTypography {
             .font: font,
             .paragraphStyle: style,
             .kern: config.letterSpacing,
-            .foregroundColor: config.textTone.inkColor,
+            .foregroundColor: config.textTone.bodyInkColor,
         ]
     }
 
@@ -533,7 +538,7 @@ enum ChapterTypography {
             .font: font,
             .paragraphStyle: style,
             .kern: config.letterSpacing,
-            .foregroundColor: config.textTone.inkColor,
+            .foregroundColor: config.textTone.bodyInkColor,
         ]
     }
 
@@ -552,7 +557,7 @@ enum ChapterTypography {
             .font: font,
             .paragraphStyle: style,
             .kern: config.letterSpacing,
-            .foregroundColor: config.textTone.inkColor,
+            .foregroundColor: config.textTone.bodyInkColor,
         ]
     }
 

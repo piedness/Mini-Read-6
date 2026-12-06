@@ -235,23 +235,3 @@ private struct InkActivityIndicator: View {
         }
     }
 }
-
-// MARK: - 预览
-
-#Preview("纯色纸面") {
-    ReaderLoadingView(
-        title: "漫长的告别",
-        author: "雷蒙德·钱德勒",
-        background: .color(hex: "#F8F2E8"),
-        fontFamily: "LXGWWenKai"
-    )
-}
-
-#Preview("夜读") {
-    ReaderLoadingView(
-        title: "漫长的告别",
-        author: "雷蒙德·钱德勒",
-        background: .color(hex: "#1B1B1E"),
-        fontFamily: "系统默认"
-    )
-}

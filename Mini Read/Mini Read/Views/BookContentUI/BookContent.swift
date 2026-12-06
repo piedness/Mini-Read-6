@@ -53,13 +53,29 @@ struct BookContentView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 加载态与阅读器互换的过渡。
+    /// 加载态 ↔ 失败页的交叉淡入。
     ///
     /// **只淡隐，不缩放**：缩放整页正文会让读者以为纸面尺寸变了，
-    /// 而这里的重点是"字突然出现了"，位移与缩放都是多余表演。
+    /// 而这里的重点是"内容换了"，位移与缩放都是多余表演。
     /// 曲线沿用工程基线（单曲线 easeOut，进出共用），reduceMotion 再收短。
+    ///
+    /// 加载 → 阅读器**不走**这条曲线：那条路径由幕布溶解驱动
+    /// （见 `veilDissolveAnimation`），起点必须是「第一页已上屏」。
     private var readerRevealAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22)
+    }
+
+    /// 打开幕布溶解的曲线。
+    ///
+    /// 用 `easeInOut` 而不是 `easeOut`：这里淡出的**是字**（纸面两边同色，
+    /// 不参与感知）。`easeOut` 会让书名先掉到半透明再慢慢拖尾，和下面已经
+    /// 存在的正文叠在一起的时间更长；`easeInOut` 的中段更短，字退得干净。
+    ///
+    /// 0.28s 比失败页的 0.22s 略长：这一段要盖住"正文第一帧"的排版抖动，
+    /// 太短会把字「贴」上去。reduceMotion 收到 0.12s——保留"内容换了"的
+    /// 提示，但不做持续运动。
+    private var veilDissolveAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.28)
     }
 
     /// `fullScreenCover` 的 zoom 转场静默窗。
@@ -78,6 +94,15 @@ struct BookContentView: View {
     @State private var hasTransitionSettled = false
     /// 静默窗任务句柄。必须是 `@State`：普通属性在 View 的方法里赋值 `self` 不可变。
     @State private var settleTask: Task<Void, Never>?
+
+    /// 第一页是否**真的上屏**（UIKit 侧 `showPages` 已 `setViewControllers`）。
+    ///
+    /// 打开幕布的消失只认这个信号，不认 `canOpenReader`：后者只说明解析完成，
+    /// 此刻 UIKit 可能还没排版、幕布下面仍是一张空纸。见 `showsOpeningVeil`。
+    @State private var hasFirstPageShown = false
+
+    /// 兜底掀幕任务。空章 / 损坏章节永远等不到 `onFirstPageShown`。
+    @State private var veilFallbackTask: Task<Void, Never>?
 
     /// 真正该显示阅读器的条件：数据就绪 **且** 转场已静默。
     ///
@@ -99,6 +124,21 @@ struct BookContentView: View {
     private var readerPhase: ReaderPhase {
         if shouldPresentReader { return .ready }
         return contentsViewModel.loadFailure == nil ? .loading : .failed
+    }
+
+    /// 打开幕布是否还在层级里。
+    ///
+    /// 关键区别：幕布的消失**不由** `shouldPresentReader` 决定，而由
+    /// `hasFirstPageShown` 决定。阅读器可以提前建好、藏在幕布下面，但幕布
+    /// 要等第一页真正摆上屏才溶掉——这样淡出的落点永远是一张有字的纸。
+    ///
+    /// 失败态不盖幕布：错误卡片自己就是终点，再压一层"正在打开"会自相矛盾。
+    private var showsOpeningVeil: Bool {
+        switch readerPhase {
+        case .loading: return true
+        case .failed: return false
+        case .ready: return !hasFirstPageShown
+        }
     }
 
     /// 所有可见设置均走 modelContext.appSettings() 唯一入口；@Query 仅用于让视图观察变更。
@@ -157,6 +197,10 @@ struct BookContentView: View {
                         // 第一页上屏 → 转场早已结束、UIKit 层级也已建完，
                         // 此刻才把静默窗内登记的写入一次性提交。
                         contentsViewModel.openWriteGateAndCommit()
+                        // 幕布只认这个信号。回调可能落在 UIKit 的布局过程中，
+                        // 推到下一个主线程 turn：既避开「视图更新期间修改状态」，
+                        // 也让「第一页那一帧」先提交，幕布下面确实有字。
+                        Task { @MainActor in revealReader() }
                     },
                     onLocationChange: { location in
                         // UIKit 侧可能在 SwiftUI 的更新事务里回调（目录 / 书签跳转
@@ -229,10 +273,17 @@ struct BookContentView: View {
                         }
                     )
                 }
-                // 交叉淡入的关键：transition 挂在**各自内容**上，
-                // 动画则挂在下方 ZStack 这个共同祖先上。
-                // 缺任一边都不行——只有 transition 没有动画，等于硬切。
-                .transition(.opacity)
+                // 阅读器不再自己淡入：它先藏在幕布下面（见 `showsOpeningVeil`），
+                // 由幕布溶解把它露出来。
+                //
+                // `.identity` 是必须的：`if` 分支的默认转场是 `.opacity`，而
+                // `readerPhase` 翻转时下面那条 `.animation` 会把默认转场一起
+                // 驱动。若放任它淡入，幕布溶解的前半段正文只有六七成不透明，
+                // 字会「先淡后实」——多出一次不该有的显影。
+                .transition(.identity)
+                // 幕布还在时正文对 VoiceOver 不存在：读屏应该停在
+                // 「正在打开《…》」，而不是提前念出正文。
+                .accessibilityHidden(!hasFirstPageShown)
             } else if let failure = contentsViewModel.loadFailure {
                 // 打不开：给出原因、重试与移除出口，而不是无限转圈。
                 ReaderOpenFailureView(
@@ -243,10 +294,19 @@ struct BookContentView: View {
                     onClose: { closeReader() }
                 )
                 .transition(.opacity)
-            } else {
-                // 打开中：一张与阅读页**同源**的纸面 + 按扉页规矩排的书名，
-                // 下方一道墨线弧说明还在动。
-                //
+            }
+
+            // 打开中的幕布：独立成层，压在阅读器之上。
+            //
+            // 它不再随 `shouldPresentReader` 一起消失——阅读器可以提前建好
+            // 藏在下面，但幕布要等**第一页真的上屏**（`onFirstPageShown`）才
+            // 溶解。原先的交叉淡入以「阅读器建好」为起点，首次打开时正文还
+            // 没排版，于是淡入的落点是一张空纸，字稍后「啪」地贴上来。
+            //
+            // 幕布与阅读页共用同一张纸（同一个 `ReadingBackground`、同一套
+            // 铺满几何），所以真正被看见的只有书名与墨线弧退场、正文浮现，
+            // 纸面不跳变——这也是暗纸面（夜读）最容易露馅的地方。
+            if showsOpeningVeil {
                 // 不用系统 `ProgressView`：它自带蓝灰配色、没有背景、也没有
                 // 书名，落在 zoom 转场上会先露出书库再「啪」地翻成纸色
                 // （暗纸面尤其像闪屏）。理由与度量见 `ReaderLoadingView`。
@@ -258,6 +318,11 @@ struct BookContentView: View {
                     fontFamily: readerSettings.fontFamily
                 )
                 .transition(.opacity)
+                .zIndex(1)
+                // 溶解期间不再拦截点击：读者的第一下点按应该落到纸面上，
+                // 而不是被一张正在消失的幕布吃掉。
+                .allowsHitTesting(!hasFirstPageShown)
+                .accessibilityHidden(hasFirstPageShown)
             }
             
             // 目录 float panel
@@ -287,9 +352,13 @@ struct BookContentView: View {
                 }
             }
         }
-        // 加载态 ↔ 阅读器的交叉淡入挂在 **ZStack（两者的共同祖先）** 上，
-        // value 取三态身份（加载 / 失败 / 就绪）——它翻转的次数一只手数得清，
-        // 不会像绑定 @Published 那样被每帧的无关 body 求值反复触发。
+        // 失败态的交叉淡入挂在 **ZStack（共同祖先）** 上，value 取三态身份
+        // （加载 / 失败 / 就绪）——它翻转的次数一只手数得清，不会像绑定
+        // @Published 那样被每帧的无关 body 求值反复触发。
+        //
+        // 加载 → 阅读器的揭示**不走这里**：那条路径由幕布的 `hasFirstPageShown`
+        // 驱动（见 `revealReader`），起点必须是「第一页已上屏」而不是
+        // 「阅读器已建好」。
         .animation(readerRevealAnimation, value: readerPhase)
         .ignoresSafeArea()
         // 键盘弹出不得推动阅读界面：正文走 UIKit 分页，键盘避让会把
@@ -398,13 +467,19 @@ struct BookContentView: View {
         // 原先挂在 onAppear：解析失败的书也会被记一次「最近打开」，
         // 读者盯着错误页看的时间还会被算进阅读统计。现在等第一页就绪。
         .onChange(of: shouldPresentReader) { _, ready in
-            if ready { startReadingSessionIfNeeded() }
+            if ready {
+                startReadingSessionIfNeeded()
+                // 阅读器已建好，等它把第一页摆上屏。空章 / 损坏章节等不到，
+                // 由 `scheduleVeilFallback` 兜底掀幕。
+                scheduleVeilFallback()
+            }
         }
         // 「已读」的写入点已收敛到阅读器上报的可见页位置（见上方
         // `onLocationChange`）。不能再挂 `currentSrc`：它是"请求到的章"，
         // 在加载完成之前就会改变，失败回退时会把没读到的章也标成已读。
         .onDisappear {
             settleTask?.cancel()
+            veilFallbackTask?.cancel()
             cancelToolbarHideTask()
             restoreIdleTimer()
             // 兜底：读者若在"第一页上屏"之前就退出（加载失败、秒退），
@@ -712,6 +787,37 @@ struct BookContentView: View {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             hasTransitionSettled = true
+        }
+    }
+
+    /// 掀开幕布：第一页真的上屏之后调用（或兜底超时）。
+    ///
+    /// 用 `withAnimation` 显式驱动，而不是再挂一个 `.animation(value:)`：
+    /// 这里只该动幕布一个东西，不能让别的状态变化顺带被动画化。
+    private func revealReader() {
+        guard !hasFirstPageShown else { return }
+        veilFallbackTask?.cancel()
+        veilFallbackTask = nil
+        withAnimation(veilDissolveAnimation) {
+            hasFirstPageShown = true
+        }
+    }
+
+    /// 兜底掀幕。
+    ///
+    /// `showPages` 在目标章页面数组为空时（空章 / 缓存损坏）会直接返回
+    /// false，`markFirstPageShown` 永远不触发。没有这道兜底，读者会被永远
+    /// 关在「正在打开」里——宁可露出一张空纸，也不能把加载页变成死胡同。
+    ///
+    /// 1.5s 的取值：正常路径（首屏布局后立刻 `showPages`）在几十毫秒内就
+    /// 回调，用不到它；只有"当前章要现场排版"才会逼近这个量级。留够一章
+    /// 的分页时间，又不至于让损坏的书在加载页上停太久。
+    private func scheduleVeilFallback() {
+        veilFallbackTask?.cancel()
+        veilFallbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            revealReader()
         }
     }
 
