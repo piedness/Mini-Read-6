@@ -300,20 +300,9 @@ struct ReadingStatsView: View {
             }
             .accessibilityHidden(true)
 
-            Text("还没有阅读记录")
+            Text("无阅读记录")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.primary)
-
-            Text("打开一本书读上几分钟，阅读时长、进度和习惯都会记在这里。")
-                .font(.subheadline)
-                .foregroundStyle(StatsPalette.secondaryText)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("统计只在本机计算")
-                .font(.caption)
-                .foregroundStyle(StatsPalette.tertiaryText)
-                .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 28)

@@ -29,7 +29,7 @@ struct iPhoneOSLibraryView: View {
     var body: some View {
         ScrollView {
             if isEmpty {
-                LibraryEmptyStateView(onImport: onImport, alignment: .centered)
+                LibraryEmptyStateView(onImport: onImport, alignment: .leading)
                     // 与网格同一组边距：空书位的顶边正好落在第一张封面的顶边，
                     // 导入第一本书时它填进的就是这个位置。
                     .padding(.vertical)
