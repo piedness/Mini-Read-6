@@ -17,7 +17,7 @@ jobs:
     steps:
       # 1. 获取源码
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # 2. 选择 Xcode 26
       #    项目用了 iOS 26 SDK 的 API（glassEffect / Glass）和 Icon Composer 的
@@ -215,7 +215,7 @@ jobs:
 
       # 7. 上传 GitHub Release
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: Mini-Read ${{ steps.version.outputs.version }}
