@@ -84,8 +84,7 @@ Mini Read/
 │   ├── Resources/              # 内置字体、miniread.icon
 │   └── Assets.xcassets/        # App 背景与纸纹素材
 ├── Mini Read.xcodeproj/        # Xcode 工程（含 SwiftPM 依赖）
-├── Mini-Read-Info.plist        # 场景清单与 UIAppFonts
-└── PROMPT.md                   # 开发任务提示词
+└── Mini-Read-Info.plist        # 场景清单与 UIAppFonts
 .github/workflows/main.yml      # Tag 触发的未签名 IPA 构建与 Release
 ```
 
