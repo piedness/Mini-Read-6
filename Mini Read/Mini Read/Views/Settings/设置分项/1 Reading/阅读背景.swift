@@ -91,18 +91,15 @@ struct ThemeColorSettingsView: View {
     @ViewBuilder
     private var solidColorSections: some View {
         Section {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 12)], spacing: 14) {
-                ForEach(ReadingSolidPreset.all) { preset in
-                    SolidColorSwatch(
-                        preset: preset,
-                        isSelected: isSelected(preset)
-                    ) {
-                        select(preset)
-                    }
+            PresetGrid(
+                items: ReadingSolidPreset.all,
+                isSelected: { isSelected($0) }
+            ) { preset, selected in
+                SolidColorPresetCard(preset: preset, isSelected: selected) {
+                    select(preset)
                 }
             }
-            .padding(.vertical, 8)
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
         } header: {
             Text("预设纸色")
         }
@@ -123,13 +120,17 @@ struct ThemeColorSettingsView: View {
     @ViewBuilder
     private var paperSections: some View {
         Section {
-            PaperPresetGrid(
+            PresetGrid(
+                items: ReadingPaperPreset.allCases,
                 // 选中态走 `readingBackground` 的解析结果而不是直接比对原始字符串：
                 // 存量数据里可能是无扩展名的旧资源名，阅读器会回退到默认纸纹，
                 // 设置页若自己比对就会「书里用着经典纸纹、这里一张都没选中」。
-                selectedPreset: settings.readingBackground.paperPreset,
-                onSelect: { select($0) }
-            )
+                isSelected: { settings.readingBackground.paperPreset == $0 }
+            ) { preset, selected in
+                PaperPresetCard(preset: preset, isSelected: selected) {
+                    select(preset)
+                }
+            }
             .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
         } header: {
             Text("内置纸张")
@@ -217,92 +218,80 @@ struct ThemeColorSettingsView: View {
 }
 
 
-// MARK: - 纯色色卡
+// MARK: - 纯色预设卡片
 
-private struct SolidColorSwatch: View {
+/// 单张预设纸色。
+///
+/// 与内置纸张共用 `PresetTile` 外壳：方形色样、选中描边、角标对勾与加粗名称，
+/// 两种背景类型切换时列表的观感、尺寸与交互保持一致。
+private struct SolidColorPresetCard: View {
     let preset: ReadingSolidPreset
     let isSelected: Bool
     let onTap: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(preset.color)
-                        .frame(height: 56)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                        }
-
-                    if isSelected {
-                        // 对勾用该色自身的对比墨色画：白纸上画深勾、夜读上画浅勾
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(
-                                ReadingTextTone(contrastingFor: preset.hex).swiftUIInk
-                            )
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }
-
-                Text(preset.name)
-                    .font(.caption2)
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                    .lineLimit(1)
-            }
+        PresetTile(
+            title: preset.name,
+            isSelected: isSelected,
+            hint: "设为阅读背景",
+            onTap: onTap
+        ) {
+            preset.color
         }
-        .buttonStyle(.plain)
-        .animation(.spring(response: 0.28, dampingFraction: 0.7), value: isSelected)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(preset.name)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
-// MARK: - 内置纸张网格
+// MARK: - 预设网格
 
-/// 内置纸张的自适应网格。
+/// 预设卡片网格（内置纸张与纯色预设共用）。
 ///
-/// 旧实现把 8 张固定 80pt 的卡片塞进一条 `HStack`：列表行会把超出的部分裁掉，
+/// 早先纸张列表把 8 张固定 80pt 的卡片塞进一条 `HStack`：列表行会把超出的部分裁掉，
 /// iPhone 上只露出 4 张、两侧还各切掉半张；iPad 分栏 / 台前调度变窄时同样被裁，
-/// 宽屏上则缩在左侧留出一大片空白。这里改成按可用宽度算列数的网格——
-/// 窄屏 4 列两行、宽屏 8 列一行，任何尺寸下 8 张纸都完整可见并铺满整行。
-private struct PaperPresetGrid: View {
-    let selectedPreset: ReadingPaperPreset?
-    let onSelect: (ReadingPaperPreset) -> Void
+/// 宽屏上则缩在左侧留出一大片空白。纯色列表则是固定高度的横条色块，
+/// 与纸张卡片不是一套视觉语言。现在两边都走这个网格：卡片边长统一按
+/// 8 张内置纸张的基准网格来定（同一宽度下两种卡片一样大），列数按可用宽度排，
+/// 项数不足一行时整块左对齐（与纸张网格第一列对齐），任何尺寸下全部预设都完整可见。
+private struct PresetGrid<Item: Identifiable, Card: View>: View {
+    let items: [Item]
+    let isSelected: (Item) -> Bool
+    @ViewBuilder let card: (Item, Bool) -> Card
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var availableWidth: CGFloat = 0
 
-    private let presets = ReadingPaperPreset.allCases
-
-    private var columns: [GridItem] {
-        let count = PaperGridLayout.columnCount(
+    private var arrangement: PresetGridLayout.Arrangement {
+        PresetGridLayout.arrangement(
             for: availableWidth,
-            itemCount: presets.count,
+            itemCount: items.count,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         )
+    }
+
+    private var columns: [GridItem] {
+        let arrangement = arrangement
+        // 首帧还没量到宽度：先用弹性列铺满，量到宽度后再切成固定边长。
+        guard availableWidth > 0 else {
+            return Array(
+                repeating: GridItem(.flexible(), spacing: PresetGridLayout.spacing, alignment: .top),
+                count: arrangement.columns
+            )
+        }
         return Array(
-            repeating: GridItem(.flexible(), spacing: PaperGridLayout.spacing, alignment: .top),
-            count: count
+            repeating: GridItem(.fixed(arrangement.cardSide), spacing: PresetGridLayout.spacing, alignment: .top),
+            count: arrangement.columns
         )
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .center, spacing: 14) {
-            ForEach(presets) { preset in
-                PaperPresetCard(
-                    preset: preset,
-                    isSelected: selectedPreset == preset
-                ) {
-                    onSelect(preset)
-                }
+        // `.leading`：iPad 横屏上纯色卡片只有 6 张、不足一行时，整块贴左排，
+        // 第一张与纸张网格的第一列对齐，而不是在行内居中。
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+            ForEach(items) { item in
+                card(item, isSelected(item))
             }
         }
         .padding(.vertical, 4)
-        // 只读取宽度、不参与布局：列数随列表行宽变化，旋转 / 分栏 / 台前调度改窗口大小时即时重排。
+        // 只读取宽度、不参与布局：列数与边长随列表行宽变化，旋转 / 分栏 / 台前调度改窗口大小时即时重排。
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in
@@ -311,14 +300,20 @@ private struct PaperPresetGrid: View {
     }
 }
 
-/// 纸张网格的列数计算。
+/// 预设网格的排版计算。
 ///
-/// 没有用 `GridItem(.adaptive)`：自适应列只按最小宽度往里塞列，
-/// 8 张卡在宽屏上会被分进 10 列、右侧空出两列，在窄屏上又可能排成 3+3+2 的残行。
-/// 这里按可用宽度枚举列数并打分：卡片边长离理想值越近越好，出现残行要扣分——
-/// 于是 8 张纸在手机上自然排成 4×2，在 iPad 横屏上排成一行 8 张。
-private enum PaperGridLayout {
-    /// 卡片间距，与纯色色卡网格的列间距保持一致。
+/// 卡片边长只由「8 张内置纸张」这套基准网格决定：同一宽度下，纯色卡片与纸张卡片
+/// 的边长完全相同，不会因为纯色只有 6 个就排得更少、卡片更大。
+/// 基准列数按可用宽度枚举打分（边长离理想值越近越好，残行扣分）——
+/// 8 张纸在手机上排成 4×2、在 iPad 横屏上排成一行 8 张。
+///
+/// 实际列数分两种情形：
+/// - 项数多于基准列数（如 iPhone 上的 6 个纯色、窄屏上的 8 张纸）：直接用基准列数，
+///   每一格都与纸张卡片列对齐（iPhone 上两种列表都是 4 列，纯色排成 4 + 2）；
+/// - 项数不超过基准列数（如 iPad 横屏的 6 个纯色）：取不超过基准列数的最大约数，
+///   每行都排满（6 → 6×1），整块左对齐。
+private enum PresetGridLayout {
+    /// 卡片间距。
     static let spacing: CGFloat = 12
     /// 卡片最小宽度：再窄，「纸纹 0214」这类名称就放不下一行了。
     static let minCardWidth: CGFloat = 64
@@ -326,8 +321,69 @@ private enum PaperGridLayout {
     static let idealCardWidth: CGFloat = 96
     /// 最多列数：与内置纸张数量一致，再多单张卡片就小于最小宽度了。
     static let maxColumns: Int = 8
+    /// 卡片尺寸基准：内置纸张固定 8 张。
+    static let referenceItemCount: Int = 8
 
-    static func columnCount(
+    /// 一次排版的结论：列数与卡片边长。
+    struct Arrangement: Equatable {
+        /// 实际列数
+        let columns: Int
+        /// 卡片边长（正方形，宽 = 高）
+        let cardSide: CGFloat
+    }
+
+    static func arrangement(
+        for width: CGFloat,
+        itemCount: Int,
+        spacing: CGFloat = spacing,
+        isAccessibilitySize: Bool = false
+    ) -> Arrangement {
+        let referenceColumns = self.referenceColumns(
+            for: width,
+            spacing: spacing,
+            isAccessibilitySize: isAccessibilitySize
+        )
+        guard width > 0, itemCount > 0 else {
+            return Arrangement(columns: referenceColumns, cardSide: 0)
+        }
+
+        let side = cardWidth(for: referenceColumns, width: width, spacing: spacing)
+        // 项数放得下基准列数时直接按基准列数排（iPhone 上纯色与纸张同为 4 列）；
+        // 项数比基准列数少时，按能整除项数的列数排（iPad 横屏 6 个纯色排成一行 6 张，左对齐）。
+        let columns = itemCount > referenceColumns
+            ? referenceColumns
+            : largestDivisor(of: itemCount, notExceeding: referenceColumns)
+        return Arrangement(columns: columns, cardSide: side)
+    }
+
+    /// 基准列数：8 项基准网格在当前宽度下的列数。
+    static func referenceColumns(
+        for width: CGFloat,
+        spacing: CGFloat = spacing,
+        isAccessibilitySize: Bool = false
+    ) -> Int {
+        columnCount(
+            for: width,
+            itemCount: referenceItemCount,
+            spacing: spacing,
+            isAccessibilitySize: isAccessibilitySize
+        )
+    }
+
+    /// 列宽，即卡片边长。
+    static func cardWidth(for columns: Int, width: CGFloat, spacing: CGFloat = spacing) -> CGFloat {
+        guard columns > 0 else { return 0 }
+        return max(0, (width - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+    }
+
+    /// 不超过上限的最大约数：保证每行都排满。
+    static func largestDivisor(of itemCount: Int, notExceeding limit: Int) -> Int {
+        let upper = max(1, min(itemCount, limit))
+        return (1...upper).reversed().first { itemCount % $0 == 0 } ?? 1
+    }
+
+    /// 按宽度打分选基准列数（只用于 8 项基准网格）。
+    private static func columnCount(
         for width: CGFloat,
         itemCount: Int,
         spacing: CGFloat = spacing,
@@ -339,14 +395,13 @@ private enum PaperGridLayout {
 
         // 辅助功能字号下名称本身会大一圈，列宽下限同步抬高，让卡片少排几列。
         let minimum = isAccessibilitySize ? minCardWidth * 2 : minCardWidth
-        let cardWidth: (Int) -> CGFloat = { columns in
-            (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        let fitting = (1...upperBound).filter {
+            cardWidth(for: $0, width: width, spacing: spacing) >= minimum
         }
-        let fitting = (1...upperBound).filter { cardWidth($0) >= minimum }
         guard !fitting.isEmpty else { return 1 }
 
         func cost(_ columns: Int) -> CGFloat {
-            let deviation = abs(cardWidth(columns) - idealCardWidth)
+            let deviation = abs(cardWidth(for: columns, width: width, spacing: spacing) - idealCardWidth)
             // 残行扣分：宁可换一种列数，也不要为了凑近理想边长留下「6 + 2」这种尾巴。
             return deviation + (itemCount % columns == 0 ? 0 : 30)
         }
@@ -358,21 +413,22 @@ private enum PaperGridLayout {
     }
 }
 
-// MARK: - 纸张纹理卡片
+// MARK: - 预设卡片外壳
 
-/// 单张内置纸张：方形纸样 + 名称。
+/// 预设卡片的共用外壳：方形色样 + 名称。
 ///
-/// 选中态同时用三处信号表达——强调色描边、纸样右上角的对勾徽标、名称加粗——
-/// 不靠颜色单独承载状态。对勾放在纸样角上而不是名称旁边：选中时名称宽度不变，
+/// 选中态同时用三处信号表达——强调色描边、色样右上角的对勾徽标、名称加粗——
+/// 不靠颜色单独承载状态。对勾放在色样角上而不是名称旁边：选中时名称宽度不变，
 /// 卡片和相邻卡片都不会跟着抖一下。
-private struct PaperPresetCard: View {
-    let preset: ReadingPaperPreset
+private struct PresetTile<Swatch: View>: View {
+    let title: String
     let isSelected: Bool
+    let hint: String
     let onTap: () -> Void
+    @ViewBuilder let swatch: () -> Swatch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var thumbnail: UIImage?
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -381,9 +437,25 @@ private struct PaperPresetCard: View {
     var body: some View {
         Button(action: onTap) {
             VStack(spacing: 8) {
-                thumbnailView
+                // 边长跟随列宽的正方形：手机上约 75–105pt，iPad 横屏约 90–150pt，不再写死尺寸。
+                swatch()
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                            lineWidth: isSelected ? 2.5 : 1
+                        )
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isSelected {
+                            selectionBadge
+                                .padding(5)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
 
-                Text(preset.displayName)
+                Text(title)
                     .font(.footnote.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
@@ -392,47 +464,15 @@ private struct PaperPresetCard: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(PaperCardButtonStyle())
+        .buttonStyle(PresetCardButtonStyle())
         .animation(
             reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72),
             value: isSelected
         )
-        .task {
-            await loadThumbnailIfNeeded()
-        }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(preset.displayName)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(isSelected ? "" : "设为阅读背景")
-    }
-
-    // MARK: 纸样
-
-    private var thumbnailView: some View {
-        // 边长跟随列宽的正方形：iPhone 上约 75pt，iPad 横屏约 90–112pt，不再写死 80pt。
-        (Color(hex: preset.fallbackColorHex) ?? .white)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                if let thumbnail {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .scaledToFill()
-                }
-            }
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(
-                    isSelected ? Color.accentColor : Color.primary.opacity(0.12),
-                    lineWidth: isSelected ? 2.5 : 1
-                )
-            }
-            .overlay(alignment: .topTrailing) {
-                if isSelected {
-                    selectionBadge
-                        .padding(5)
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
+        .accessibilityHint(isSelected ? "" : hint)
     }
 
     private var selectionBadge: some View {
@@ -442,6 +482,40 @@ private struct PaperPresetCard: View {
             .frame(width: 22, height: 22)
             .background(Circle().fill(Color.accentColor))
             .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 1.5))
+    }
+}
+
+// MARK: - 纸张纹理卡片
+
+/// 单张内置纸张：方形纸样 + 名称，外壳与纯色预设共用 `PresetTile`。
+private struct PaperPresetCard: View {
+    let preset: ReadingPaperPreset
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var thumbnail: UIImage?
+
+    var body: some View {
+        PresetTile(
+            title: preset.displayName,
+            isSelected: isSelected,
+            hint: "设为阅读背景",
+            onTap: onTap
+        ) {
+            // 缩略图未就绪时先铺兜底色，避免卡片出现空白或闪色。
+            (Color(hex: preset.fallbackColorHex) ?? .white)
+                .overlay {
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+        }
+        .task {
+            await loadThumbnailIfNeeded()
+        }
     }
 
     // MARK: 缩略图
@@ -456,7 +530,7 @@ private struct PaperPresetCard: View {
         )
         guard !Task.isCancelled, let image else { return }
 
-        // 占位先用兜底色铺着，位图解好后淡入，避免卡片在滚动 / 重建时闪一下。
+        // 位图解好后淡入，避免卡片在滚动 / 重建时闪一下。
         if reduceMotion {
             thumbnail = image
         } else {
@@ -465,8 +539,8 @@ private struct PaperPresetCard: View {
     }
 }
 
-/// 纸张卡片的按压反馈：轻微缩小并压暗，松手回弹；Reduce Motion 下不做缩放。
-private struct PaperCardButtonStyle: ButtonStyle {
+/// 预设卡片的按压反馈：轻微缩小并压暗，松手回弹；Reduce Motion 下不做缩放。
+private struct PresetCardButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {

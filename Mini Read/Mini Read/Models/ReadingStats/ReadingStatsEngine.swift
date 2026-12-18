@@ -5,8 +5,9 @@
 //  阅读数据的唯一聚合口径。
 //
 //  ## 为什么单独成层
-//  统计页要回答三个问题：读了什么、读得怎么样、还想不想继续读。
-//  这三个问题背后是同一批原始事件（`ReadingSession`），如果每个视图各算一遍，
+//  统计页要回答两个问题：读得怎么样（趋势、时段、单次、作者偏好、章节
+//  节奏），以及还想不想继续读（今日、连续天数）。这些问题背后是同一批
+//  原始事件（`ReadingSession`），如果每个视图各算一遍，
 //  「今日 42 分钟」和「近 7 天日均 30 分钟」迟早对不上。所以口径只写在这里，
 //  视图层只取数与渲染。
 //
@@ -26,7 +27,7 @@ import Foundation
 
 /// 统计页顶部的范围选择。
 ///
-/// 范围只影响「趋势 / 节奏 / 书籍 / 洞察」，不影响「今日 / 连续 / 总时长」——
+/// 范围只影响「趋势 / 时段 / 单次 / 作者 / 洞察」，不影响「今日 / 连续 / 总时长」——
 /// 后者是「此刻的状态」，不应该被一个下拉框改写。
 nonisolated enum ReadingStatsRange: String, CaseIterable, Identifiable, Sendable {
     case week
@@ -176,9 +177,7 @@ nonisolated struct ReadingStatsSession: Sendable {
 
 nonisolated struct ReadingStatsBook: Sendable {
     let key: String
-    let title: String
     let author: String
-    let coverURL: URL?
     /// 0…1；`nil` = 全书章节数未知（导入后还没打开过）。
     let progress: Double?
 }
@@ -225,17 +224,6 @@ nonisolated struct ReadingStatsDay: Sendable, Identifiable {
     let isToday: Bool
 }
 
-nonisolated struct ReadingStatsCurrentBook: Sendable {
-    let key: String
-    let title: String
-    let author: String
-    let coverURL: URL?
-    let progress: Double?
-    let remainingSeconds: Int?
-    let lastRead: Date
-    let isFinished: Bool
-}
-
 nonisolated struct ReadingStatsOverview: Sendable {
     let todaySeconds: Int
     let weekSeconds: Int
@@ -255,10 +243,7 @@ nonisolated struct ReadingStatsOverview: Sendable {
     /// 个人页原先自己按天扫一遍 session；同一件事在引擎里已经算过
     /// （`daySeconds` 就是按本地日边界切分的结果），再算一遍只会让两处漂移。
     let heatmapDays: [ReadingStatsDay]
-    let currentBook: ReadingStatsCurrentBook?
     let finishedBooks: Int
-    let startedBooks: Int
-    let libraryCount: Int
 }
 
 nonisolated struct ReadingStatsTrend: Sendable {
@@ -310,21 +295,6 @@ nonisolated struct ReadingStatsSessionProfile: Sendable {
     let longestSeconds: Int
 }
 
-nonisolated struct ReadingStatsBookSlice: Sendable, Identifiable {
-    let id: String
-    let title: String
-    let author: String
-    let coverURL: URL?
-    /// 本期阅读时长。
-    let seconds: Int
-    let sessionCount: Int
-    let lastRead: Date
-    let progress: Double?
-    /// 按「本书全部阅读时长 ÷ 进度」推算的剩余时间，`nil` = 样本不足。
-    let remainingSeconds: Int?
-    let isFinished: Bool
-}
-
 nonisolated struct ReadingStatsAuthorSlice: Sendable, Identifiable {
     var id: String { name }
     let name: String
@@ -333,7 +303,6 @@ nonisolated struct ReadingStatsAuthorSlice: Sendable, Identifiable {
 }
 
 nonisolated struct ReadingStatsInsights: Sendable {
-    let completionRate: Double?
     let bookmarksInRange: Int
     let bookmarksTotal: Int
     /// 累计读完的章节数（不限窗口）。
@@ -359,7 +328,6 @@ nonisolated struct ReadingStatsSnapshot: Sendable {
     let trend: ReadingStatsTrend
     let rhythm: ReadingStatsRhythm
     let sessionProfile: ReadingStatsSessionProfile
-    let books: [ReadingStatsBookSlice]
     let authors: [ReadingStatsAuthorSlice]
     let insights: ReadingStatsInsights
     let hasData: Bool
@@ -368,12 +336,6 @@ nonisolated struct ReadingStatsSnapshot: Sendable {
 // MARK: - 引擎
 
 nonisolated enum ReadingStatsEngine {
-
-    private struct BookAggregate {
-        var seconds: Int = 0
-        var sessionCount: Int = 0
-        var lastEnd: Date?
-    }
 
     /// 会话时长分档（分钟）。档位是闭区间，最后一档无上限。
     private static let sessionBucketBounds: [(label: String, upper: Int?)] = [
@@ -392,37 +354,24 @@ nonisolated enum ReadingStatsEngine {
 
         var daySeconds: [Date: Int] = [:]
         var hourGrid = Array(repeating: Array(repeating: 0, count: 24), count: 7)
-        var perBook: [String: BookAggregate] = [:]
-        var allTimeByBook: [String: Int] = [:]
+        /// 本期每本书的阅读时长（与窗口重叠的秒数）。
+        var secondsByBook: [String: Int] = [:]
         var rangeSeconds = 0
         var previousSeconds = 0
         var sessionDurations: [Int] = []
         var firstSessionStart: Date?
-        var lastEndByBook: [String: Date] = [:]
 
         for session in input.sessions where session.seconds > 0 {
             if firstSessionStart == nil || session.start < firstSessionStart! {
                 firstSessionStart = session.start
             }
-            if session.end > (lastEndByBook[session.bookKey] ?? .distantPast) {
-                lastEndByBook[session.bookKey] = session.end
-            }
 
-            allTimeByBook[session.bookKey, default: 0] += session.seconds
             distributeByDay(session, calendar: calendar, into: &daySeconds)
 
             let overlap = overlapSeconds(session, interval)
             if overlap > 0 {
                 rangeSeconds += overlap
-
-                var aggregate = perBook[session.bookKey] ?? BookAggregate()
-                aggregate.seconds += overlap
-                aggregate.sessionCount += 1
-                if session.end > (aggregate.lastEnd ?? .distantPast) {
-                    aggregate.lastEnd = session.end
-                }
-                perBook[session.bookKey] = aggregate
-
+                secondsByBook[session.bookKey, default: 0] += overlap
                 addToHourGrid(session, interval: interval, calendar: calendar, grid: &hourGrid)
             }
 
@@ -495,49 +444,22 @@ nonisolated enum ReadingStatsEngine {
             )
         }
 
-        // ── 书籍 ──────────────────────────────────────────────
+        // ── 作者偏好 ──────────────────────────────────────────
         var booksByKey: [String: ReadingStatsBook] = [:]
         for book in input.books {
             if booksByKey[book.key] == nil { booksByKey[book.key] = book }
         }
 
         let finishedBooks = input.books.filter { ($0.progress ?? 0) >= 0.995 }.count
-        let startedBooks = input.books.filter { ($0.progress ?? 0) > 0 }.count
 
-        var slices: [ReadingStatsBookSlice] = []
-        slices.reserveCapacity(perBook.count)
-        for (key, aggregate) in perBook {
-            guard let book = booksByKey[key] else { continue }
-            let progress = book.progress
-            let allTime = allTimeByBook[key] ?? aggregate.seconds
-
-            slices.append(
-                ReadingStatsBookSlice(
-                    id: key,
-                    title: book.title,
-                    author: book.author,
-                    coverURL: book.coverURL,
-                    seconds: aggregate.seconds,
-                    sessionCount: aggregate.sessionCount,
-                    lastRead: aggregate.lastEnd ?? now,
-                    progress: progress,
-                    remainingSeconds: remainingSeconds(progress: progress, totalSeconds: allTime),
-                    isFinished: (progress ?? 0) >= 0.995
-                )
-            )
-        }
-        slices.sort {
-            $0.seconds == $1.seconds ? $0.title < $1.title : $0.seconds > $1.seconds
-        }
-
-        // ── 作者偏好 ──────────────────────────────────────────
         var authorSeconds: [String: Int] = [:]
         var authorBookKeys: [String: Set<String>] = [:]
-        for slice in slices {
-            let name = slice.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.isEmpty ? "未知作者" : name
-            authorSeconds[key, default: 0] += slice.seconds
-            authorBookKeys[key, default: []].insert(slice.id)
+        for (bookKey, seconds) in secondsByBook {
+            guard let book = booksByKey[bookKey] else { continue }
+            let name = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            let authorKey = name.isEmpty ? "未知作者" : name
+            authorSeconds[authorKey, default: 0] += seconds
+            authorBookKeys[authorKey, default: []].insert(bookKey)
         }
         var authors: [ReadingStatsAuthorSlice] = []
         authors.reserveCapacity(authorSeconds.count)
@@ -552,31 +474,6 @@ nonisolated enum ReadingStatsEngine {
         }
         authors.sort {
             $0.seconds == $1.seconds ? $0.name < $1.name : $0.seconds > $1.seconds
-        }
-
-        // ── 当前在读 ──────────────────────────────────────────
-        // 「继续阅读」应该指向一本**还没读完**的书。最近一次阅读如果发生在
-        // 一本刚读完的书上，直接拿它当当前在读，用户看到的会是「继续阅读 · 100%」。
-        let unfinished = lastEndByBook
-            .filter { key, _ in (booksByKey[key]?.progress ?? 0) < 0.995 }
-            .max { $0.value < $1.value }
-        let fallback = lastEndByBook.max { $0.value < $1.value }
-
-        var currentBook: ReadingStatsCurrentBook?
-        if let (key, end) = unfinished ?? fallback, let book = booksByKey[key] {
-            currentBook = ReadingStatsCurrentBook(
-                key: key,
-                title: book.title,
-                author: book.author,
-                coverURL: book.coverURL,
-                progress: book.progress,
-                remainingSeconds: remainingSeconds(
-                    progress: book.progress,
-                    totalSeconds: allTimeByBook[key] ?? 0
-                ),
-                lastRead: end,
-                isFinished: (book.progress ?? 0) >= 0.995
-            )
         }
 
         // ── 节奏 ──────────────────────────────────────────────
@@ -636,7 +533,6 @@ nonisolated enum ReadingStatsEngine {
         )
 
         let insights = ReadingStatsInsights(
-            completionRate: startedBooks > 0 ? Double(finishedBooks) / Double(startedBooks) : nil,
             bookmarksInRange: bookmarksInRange,
             bookmarksTotal: input.bookmarkDates.count,
             chaptersReadTotal: input.chapterReadDates.count,
@@ -659,10 +555,7 @@ nonisolated enum ReadingStatsEngine {
             firstSession: firstSessionStart,
             recentDays: recentDays,
             heatmapDays: heatmapDays,
-            currentBook: currentBook,
-            finishedBooks: finishedBooks,
-            startedBooks: startedBooks,
-            libraryCount: input.books.count
+            finishedBooks: finishedBooks
         )
 
         let trend = ReadingStatsTrend(
@@ -684,26 +577,10 @@ nonisolated enum ReadingStatsEngine {
             trend: trend,
             rhythm: rhythm,
             sessionProfile: sessionProfile,
-            books: slices,
             authors: Array(authors.prefix(5)),
             insights: insights,
             hasData: totalSeconds > 0
         )
-    }
-
-    // MARK: - 推算
-
-    /// 剩余时间 = 已用时间 × (1 − 进度) ÷ 进度。
-    ///
-    /// 进度太小时这个外推会失真（读了 2 分钟、进度 1% 会推出 3 小时），
-    /// 所以样本不足时宁可不显示——「还剩 320 页」那种假精确更糟。
-    private static func remainingSeconds(progress: Double?, totalSeconds: Int) -> Int? {
-        guard let progress,
-              progress > 0.15,
-              progress < 0.995,
-              totalSeconds > 300
-        else { return nil }
-        return Int((Double(totalSeconds) * (1 - progress) / progress).rounded())
     }
 
     // MARK: - 时间切分

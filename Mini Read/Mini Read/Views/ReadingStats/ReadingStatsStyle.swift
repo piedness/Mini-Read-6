@@ -5,9 +5,9 @@
 //  统计页的视觉语言：颜色、数字排版与容器零件。
 //
 //  ## 为什么全部收在这里
-//  统计页有九个区块。如果每个区块自己写圆角、字号、灰度，页面很快就会
+//  统计页有多个区块。如果每个区块自己写圆角、字号、灰度，页面很快就会
 //  变成「一堆长得差不多的卡片」，而不是「一页有层级的数据」。这里只暴露
-//  语义化零件（卡片、指标、进度条、环、范围选择），区块层只负责组合。
+//  语义化零件（卡片、指标、进度条、范围选择），区块层只负责组合。
 //
 //  ## 与 Apple Books 的关系
 //  参考的是它的**信息层级**：一屏只留一个主数字，其余按卡片分组；
@@ -355,108 +355,6 @@ struct StatsBar: View {
         }
         .frame(height: height)
         .accessibilityHidden(true)
-    }
-}
-
-// MARK: - 封面
-
-/// 统计页的封面缩略图。
-///
-/// `CoverThumbnailView` 在「有 URL 但读不到图」时什么都不画（书库那边由
-/// 网格占位兜底），统计页的卡片没有兜底，就会留一块说不清的空洞。
-/// 这里补一层纸色底 + 书本图标，图加载出来后原样盖在上面。
-struct StatsCover: View {
-
-    let url: URL?
-    let size: CGSize
-    var cornerRadius: CGFloat = 5
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-
-            Image(systemName: "book.closed")
-                .font(.system(size: min(size.width, size.height) * 0.30, weight: .light))
-                .foregroundStyle(StatsPalette.tertiaryText)
-
-            CoverThumbnailView(url: url, size: size, cornerRadius: cornerRadius)
-        }
-        .frame(width: size.width, height: size.height)
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - 环形进度
-
-/// 书架构成环：已读完 / 在读 / 未开始。
-///
-/// 只做「看一眼比例」的图形，具体数字由右侧三行承担——环心的百分比
-/// 在大字号下放不下，因此可访问性字号下整个环退场，只留列表。
-struct StatsRing: View {
-
-    let finished: Int
-    let reading: Int
-    let total: Int
-    let accent: Color
-
-    @ScaledMetric(relativeTo: .body) private var baseSize: CGFloat = 78
-
-    private var size: CGFloat { min(baseSize, 104) }
-    private var finishedShare: Double {
-        total > 0 ? Double(finished) / Double(total) : 0
-    }
-    private var readingShare: Double {
-        total > 0 ? Double(reading) / Double(total) : 0
-    }
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(StatsPalette.track, lineWidth: 9)
-
-            segment(from: 0, share: finishedShare, color: accent)
-            segment(
-                from: finishedShare,
-                share: readingShare,
-                color: accent.opacity(0.55)
-            )
-
-            center
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private var center: some View {
-        VStack(spacing: 0) {
-            Text(total > 0 ? StatsFormat.percent(finishedShare) : "—")
-                .font(.headline)
-                .fontDesign(.rounded)
-                .fontWeight(.semibold)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-
-            Text("已读完")
-                .font(.caption2)
-                .foregroundStyle(StatsPalette.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(width: size * 0.62)
-    }
-
-    private func segment(from start: Double, share: Double, color: Color) -> some View {
-        // 段与段之间留一道发丝缝：三种颜色叠在一起时，缝比色差更清楚。
-        let gap = share > 0.02 ? 0.006 : 0
-        let lower = min(max(start + gap, 0), 1)
-        let upper = min(max(start + share - gap, lower), 1)
-
-        return Circle()
-            .trim(from: lower, to: upper)
-            .stroke(color, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-            .rotationEffect(.degrees(-90))
     }
 }
 

@@ -5,25 +5,23 @@
 //  阅读数据详情页。
 //
 //  ## 这一页要回答什么
-//  不是「我累计读了多少小时」，而是三个闭环：
-//  - 读了什么：当前在读、本期读过的书、作者偏好；
-//  - 读得怎么样：趋势、时段、单次时长、章节节奏；
-//  - 还想继续读：今日、连续天数、还需多久读完。
+//  不是「我累计读了多少小时」，而是两个问题：
+//  - 读得怎么样：趋势、时段、单次时长、作者偏好、章节节奏；
+//  - 还想继续读：今日、连续天数。
 //
 //  ## 布局
 //  - **紧凑宽度**（iPhone、iPad 分屏窄栏）：单列。首屏只留一个主角——
-//    今日时长 + 近 14 天；其下是当前在读与书架进度，再往下才是详细统计。
-//  - **常规宽度 ≥ 900pt**（iPad 横屏 / 竖屏全屏）：仪表盘布局。首屏左侧
-//    主数字，右侧「继续阅读 + 书架进度」；趋势图铺满整行；其余卡片分两列
-//    （左：书籍、单次；右：时段、洞察、作者）。iPad 横屏下页面高度从
-//    约三屏压到一屏半，且不需要在窄栏里反复上下找数字。
+//    今日时长 + 近 14 天；其下才是详细统计。
+//  - **常规宽度 ≥ 900pt**（iPad 横屏 / 竖屏全屏）：仪表盘布局。首屏
+//    Hero 通栏，趋势图铺满整行；其余卡片分两列
+//    （左：时段、单次；右：洞察、作者）。
 //  - **辅助功能字号**：无论多宽都退回单列。两列在 AX 字号下会被压成
 //    两条竖线，宁可让用户多滚两下。
 //
 //  ## 数据从哪来
-//  唯一来源是 `ReadingSession`（阅读器退出/切后台时写入）加上书籍本身的
-//  进度与书签。聚合在后台线程完成（`ReadingStatsEngine`），主线程只做
-//  模型 → 值类型快照的转换。
+//  唯一来源是 `ReadingSession`（阅读器退出/切后台时写入）加上章节已读
+//  记录、书签与书籍本身。聚合在后台线程完成（`ReadingStatsEngine`），
+//  主线程只做模型 → 值类型快照的转换。
 //
 
 import SwiftUI
@@ -49,8 +47,6 @@ struct ReadingStatsView: View {
     @State private var range: ReadingStatsRange = .month
     @State private var snapshot: ReadingStatsSnapshot?
     @State private var viewWidth: CGFloat = 0
-    /// 宽版右侧栏的自然高度。Hero 用它补齐，保证两张卡底边齐平。
-    @State private var sideColumnHeight: CGFloat = 0
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,30 +109,29 @@ struct ReadingStatsView: View {
 
     // MARK: 紧凑宽度
 
+    /// 模块间距显式交给 `layout.rowSpacing`（紧凑版 18pt）。
+    ///
+    /// 不能依赖 `ScrollView` 里 ViewBuilder 的隐式堆叠：那只是系统默认的
+    /// 8pt，比宽版紧得多，也没有地方统一调。
     @ViewBuilder
     private func compactContent(_ snapshot: ReadingStatsSnapshot, layout: StatsLayout) -> some View {
-        ReadingStatsHero(
-            overview: snapshot.overview,
-            accent: accent,
-            sparklineHeight: layout.sparklineHeight
-        )
+        VStack(alignment: .leading, spacing: layout.rowSpacing) {
+            ReadingStatsHero(
+                overview: snapshot.overview,
+                accent: accent,
+                sparklineHeight: layout.sparklineHeight
+            )
 
-        if let current = snapshot.overview.currentBook {
-            CurrentBookCard(book: current, accent: accent)
+            detailHeader(wide: false)
+
+            trendCard(snapshot, layout: layout)
+            rhythmCard(snapshot)
+            sessionCard(snapshot)
+            authorsCard(snapshot)
+            insightsCard(snapshot)
+
+            privacyNote(snapshot.overview)
         }
-
-        LibraryProgressCard(overview: snapshot.overview, accent: accent)
-
-        detailHeader(wide: false)
-
-        trendCard(snapshot, layout: layout)
-        booksCard(snapshot)
-        rhythmCard(snapshot)
-        sessionCard(snapshot)
-        authorsCard(snapshot)
-        insightsCard(snapshot)
-
-        privacyNote(snapshot.overview)
     }
 
     // MARK: iPad 仪表盘
@@ -144,50 +139,27 @@ struct ReadingStatsView: View {
     @ViewBuilder
     private func wideContent(_ snapshot: ReadingStatsSnapshot, layout: StatsLayout) -> some View {
         VStack(alignment: .leading, spacing: layout.rowSpacing) {
-            // 底对齐 + Hero 的 minHeight：右栏比 Hero 高时 Hero 补齐，
-            // Hero 比右栏高时右栏贴底。两种情况下「书架进度」的底边
-            // 都与「今日阅读」落在同一条线上。
-            HStack(alignment: .bottom, spacing: layout.columnSpacing) {
-                ReadingStatsHero(
-                    overview: snapshot.overview,
-                    accent: accent,
-                    sparklineHeight: layout.sparklineHeight,
-                    numberScale: 1.15,
-                    minHeight: sideColumnHeight,
-                    stretches: true
-                )
-                .frame(maxWidth: .infinity)
-
-                VStack(spacing: layout.rowSpacing) {
-                    if let current = snapshot.overview.currentBook {
-                        CurrentBookCard(book: current, accent: accent)
-                    }
-
-                    LibraryProgressCard(overview: snapshot.overview, accent: accent)
-                }
-                .frame(width: layout.sideColumnWidth)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    sideColumnHeight = height
-                }
-            }
+            ReadingStatsHero(
+                overview: snapshot.overview,
+                accent: accent,
+                sparklineHeight: layout.sparklineHeight,
+                numberScale: 1.15
+            )
 
             detailHeader(wide: true)
 
             trendCard(snapshot, layout: layout)
 
-            // 左列：书籍（长）+ 单次（中）；右列：时段（长）+ 洞察（中）
-            // + 作者（短）。两列高度接近，底部不会拖出一条大空白。
+            // 左列：时段（长）+ 单次（中）；右列：洞察（中）+ 作者（短）。
+            // 两列高度接近，底部不会拖出一条大空白。
             HStack(alignment: .top, spacing: layout.columnSpacing) {
                 VStack(spacing: layout.rowSpacing) {
-                    booksCard(snapshot)
+                    rhythmCard(snapshot)
                     sessionCard(snapshot)
                 }
                 .frame(maxWidth: .infinity)
 
                 VStack(spacing: layout.rowSpacing) {
-                    rhythmCard(snapshot)
                     insightsCard(snapshot)
                     authorsCard(snapshot)
                 }
@@ -210,16 +182,6 @@ struct ReadingStatsView: View {
             accent: accent,
             reduceMotion: reduceMotion,
             chartHeight: layout.chartHeight
-        )
-    }
-
-    private func booksCard(_ snapshot: ReadingStatsSnapshot) -> some View {
-        ReadingStatsBooksCard(
-            books: snapshot.books,
-            subtitle: snapshot.range.subtitle,
-            accent: accent,
-            overview: snapshot.overview,
-            completionRate: snapshot.insights.completionRate
         )
     }
 
@@ -320,26 +282,17 @@ struct ReadingStatsView: View {
         Group {
             if layout.isWide {
                 VStack(alignment: .leading, spacing: layout.rowSpacing) {
-                    HStack(alignment: .top, spacing: layout.columnSpacing) {
-                        ReadingStatsHero(
-                            overview: nil,
-                            accent: accent,
-                            sparklineHeight: layout.sparklineHeight,
-                            numberScale: 1.15
-                        )
-                        .frame(maxWidth: .infinity)
-
-                        VStack(spacing: layout.rowSpacing) {
-                            skeletonCard(title: "继续阅读", lines: 2)
-                            skeletonCard(title: "书架进度", lines: 3)
-                        }
-                        .frame(width: layout.sideColumnWidth)
-                    }
+                    ReadingStatsHero(
+                        overview: nil,
+                        accent: accent,
+                        sparklineHeight: layout.sparklineHeight,
+                        numberScale: 1.15
+                    )
 
                     skeletonCard(title: "阅读趋势", lines: 3)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: layout.rowSpacing) {
                     ReadingStatsHero(
                         overview: nil,
                         accent: accent,
@@ -465,13 +418,12 @@ private struct StatsNavigationTitle: ViewModifier {
 ///
 /// 用可用宽度而不是 `horizontalSizeClass`：iPad 分屏、Slide Over、横竖屏
 /// 都是 `.regular`，尺寸类分不出「一列放不放得下」。900pt 是两列各自
-/// 仍有约 400pt 的下限；再窄，书籍行与热力图就会开始互相挤。
+/// 仍有约 400pt 的下限；再窄，热力图与作者名就会开始互相挤。
 private struct StatsLayout {
 
     let isWide: Bool
     let maxContentWidth: CGFloat
     let horizontalPadding: CGFloat
-    let sideColumnWidth: CGFloat
     let chartHeight: CGFloat
     let sparklineHeight: CGFloat
     let columnSpacing: CGFloat
@@ -481,14 +433,9 @@ private struct StatsLayout {
         let wide = width >= 900 && !typeSize.isAccessibilitySize
 
         if wide {
-            let contentWidth = min(max(width - 48, 0), 1180)
-
             isWide = true
             maxContentWidth = 1180
             horizontalPadding = 24
-            // 右侧「继续阅读 + 书架进度」的宽度：书封 + 两行文字需要
-            // 至少 320；再宽就会把主数字挤成一条。
-            sideColumnWidth = min(max(contentWidth * 0.34, 320), 400)
             chartHeight = 230
             sparklineHeight = 56
             columnSpacing = 20
@@ -497,7 +444,6 @@ private struct StatsLayout {
             isWide = false
             maxContentWidth = 680
             horizontalPadding = 20
-            sideColumnWidth = 0
             chartHeight = 170
             sparklineHeight = 44
             columnSpacing = 0

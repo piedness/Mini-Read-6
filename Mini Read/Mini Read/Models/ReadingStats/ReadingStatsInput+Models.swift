@@ -47,9 +47,7 @@ extension ReadingStatsInput {
             books: books.map {
                 ReadingStatsBook(
                     key: $0.bookExtrSubdir.lastPathComponent,
-                    title: $0.bookTitle,
                     author: $0.bookAuthor,
-                    coverURL: $0.coverImageURLs.first,
                     progress: $0.readingProgress
                 )
             },
