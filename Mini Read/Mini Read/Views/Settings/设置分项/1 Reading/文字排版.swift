@@ -76,14 +76,15 @@ struct TypographySettingsView: View {
                 //
                 // 用 VStack + labelsHidden 而不是裸 Picker：`.segmented` 在 List
                 // 行里会丢掉 label，屏幕上只剩三段色块，用户不知道在调什么。
-                VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
                     Label("对齐方式", systemImage: "text.alignleft")
+                    Spacer()
                     Picker("对齐方式", selection: textAlignmentBinding) {
                         ForEach(ReaderTextAlignment.allCases) { alignment in
                             Text(alignment.displayName).tag(alignment)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.automatic)
                     .labelsHidden()
                 }
                 .padding(.vertical, 4)
