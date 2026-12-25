@@ -449,7 +449,7 @@ struct AppIconBadge: View {
     }
 
     private static var bundledIcon: UIImage? {
-        for name in ["AppIcon", "AppIcon60x60"] {
+        for name in ["icon"] {
             if let image = UIImage(named: name) { return image }
         }
         return nil

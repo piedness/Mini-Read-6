@@ -1,20 +1,5 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.80831,0.88902,0.71426,1.00000",
-      "display-p3:0.96783,0.81227,0.78878,1.00000"
-    ],
-    "orientation" : {
-      "start" : {
-        "x" : 0.5,
-        "y" : 1
-      },
-      "stop" : {
-        "x" : 0.5,
-        "y" : 0.3
-      }
-    }
-  },
+  "fill" : "automatic",
   "groups" : [
     {
       "layers" : [
@@ -33,7 +18,14 @@
       "layers" : [
         {
           "image-name" : "altes-papier-pergament-hintergrund-16602085209L8.jpg",
-          "name" : "altes-papier-pergament-hintergrund-16602085209L8"
+          "name" : "altes-papier-pergament-hintergrund-16602085209L8",
+          "position" : {
+            "scale" : 0.87,
+            "translation-in-points" : [
+              -35.859375,
+              -231.55937500000005
+            ]
+          }
         }
       ],
       "shadow" : {
