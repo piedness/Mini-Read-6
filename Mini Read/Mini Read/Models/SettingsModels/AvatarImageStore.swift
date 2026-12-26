@@ -13,8 +13,8 @@ final class AvatarImageStore: ObservableObject {
 
     /// 没有自定义头像时的占位字母。
     /// 目前没有账号体系，只能给一个固定首字母；它是**视觉占位**，不是数据，
-    /// 所以放在这里由 ProfileView 的大头像与导航栏的小头像共用——
-    /// 两处各写一个字面量迟早会漂成两个字母。
+    /// 所以放在这里由设置页头像行（`AccountRow`）读取——
+    /// 各处各写一个字面量迟早会漂成两个字母。
     static let placeholderInitial = "M"
 
     /// 当前头像，nil 表示使用默认占位
@@ -31,7 +31,7 @@ final class AvatarImageStore: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// App 启动 / ProfileSheet 出现时调用
+    /// App 启动时调用（`ContentView`），保证所有视图首帧就有头像。
     func load() {
         guard UserDefaults.standard.bool(forKey: hasAvatarKey) else { return }
         guard let img = UIImage(contentsOfFile: fileURL.path) else {

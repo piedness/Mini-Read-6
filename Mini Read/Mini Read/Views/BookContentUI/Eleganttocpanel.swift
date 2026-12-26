@@ -1,5 +1,45 @@
 import SwiftUI
 
+// MARK: - 目录浮层退场转场（模糊 + 微缩 + 淡出）
+
+/// 目录浮层（iPad）退场时逐帧插值的修饰器。
+///
+/// `progress` 0 = 完全显示，1 = 完全消失，同时驱动模糊半径、缩小与透明度。
+/// **必须实现 `Animatable`**：`.modifier(active:identity:)` 转场只会对
+/// `animatableData` 做逐帧插值；普通 `ViewModifier` 的属性在转场里是离散的，
+/// 模糊会从 0 直接跳到终值，看不到"化开"的过渡。
+struct TOCPanelDismissEffect: ViewModifier, Animatable {
+    var progress: CGFloat
+    /// 退场终点的模糊半径（pt）。reduceMotion 下传 0，只保留淡出。
+    var blurRadius: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: blurRadius * progress)
+            .scaleEffect(1 - 0.08 * progress, anchor: .center)
+            .opacity(1 - progress)
+    }
+}
+
+extension AnyTransition {
+    /// 目录浮层退场转场：模糊 + 轻微缩小 + 淡出。
+    ///
+    /// 只用于退场；进场仍由调用方的 `.scale(0.88) + .opacity` 负责，
+    /// 两段互不影响。动画时长由关闭处的 `withAnimation` 决定
+    /// （见 `BookContent.contentPanelDismissAnimation`）。
+    static func tocPanelDismiss(blurRadius: CGFloat) -> AnyTransition {
+        .modifier(
+            active: TOCPanelDismissEffect(progress: 1, blurRadius: blurRadius),
+            identity: TOCPanelDismissEffect(progress: 0, blurRadius: blurRadius)
+        )
+    }
+}
+
 // MARK: - 页签
 
 /// 目录面板的三个页签：目录 / 书签 / 笔记。
@@ -20,14 +60,55 @@ struct ElegantTOCPanel: View {
 
     /// 设置 → 笔记系统 → 显示笔记计数。
     var showsAnnotationCount: Bool = true
-    
+
+    /// 是否以系统 sheet 呈现（iPhone 恒为 true；iPad 由「个性化 → 强迫症选项 →
+    /// 目录面板使用系统组件」决定，默认 false = ZStack 里的自绘浮层）。
+    ///
+    /// 为什么由调用方显式传入、不按 `horizontalSizeClass` 判断：iPad 的 form sheet
+    /// 内部尺寸类仍是 regular，按尺寸类分流会让 iPad 的 sheet 误走浮层分支
+    /// （没有导航栏与关闭按钮，也没有分组底色）。
+    var isPresentedAsSheet: Bool = false
+
     // ✅ 新增：章节选中回调
     var onChapterSelected: (() -> Void)? = nil
-    
+
+    @Environment(\.dismiss) private var dismiss
+
+    /// sheet 呈现：与 `AnnotationEditorView` / `ReaderSearchSheet` 同一套骨架——
+    /// NavigationStack + 分组背景 + inline 标题 + 导航栏关闭。
+    /// 浮层呈现（iPad 默认）：保持原样，由 `BookContent` 负责材质底与进出转场。
     var body: some View {
+        if isPresentedAsSheet {
+            NavigationStack {
+                panelContent
+                    // 撑满 sheet：加载骨架屏等"内容不满一屏"的状态下，
+                    // 分组底色也要铺到导航栏下沿，不能只包住内容高度。
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    // 背景挂在 NavigationStack 内部：导航栏保留自己的材质，
+                    // 下面的头部、页签与列表统一落到分组底色上。
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .navigationTitle("目录")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { dismiss() }
+                                .accessibilityLabel("关闭目录")
+                                .accessibilityHint("返回阅读")
+                        }
+                    }
+            }
+        } else {
+            panelContent
+        }
+    }
+
+    /// 面板主体。浮层与 sheet 共用同一份内容，
+    /// 只有顶部留白不同：浮层要给 sheet 抓手让位（20pt），
+    /// sheet 里的抓手由导航栏接手（10pt）。
+    private var panelContent: some View {
         VStack(spacing: 0) {
             // 顶部间距
-            Spacer().frame(height: 20)
+            Spacer().frame(height: isPresentedAsSheet ? 10 : 20)
             
             // 1. 书籍元数据头部 (解耦业务数据)
             BookHeaderView(
@@ -149,14 +230,6 @@ struct ElegantTOCPanel: View {
                             onChapterSelected?()
                         }
                     }
-                    
-                    // 长按删除不是自解释的手势，给一行极轻的提示；
-                    // VoiceOver 侧另有命名动作，故对读屏隐藏这行。
-                    Text("轻点跳转 · 长按删除")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(.secondary.opacity(0.7))
-                        .padding(.top, 14)
-                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -191,13 +264,6 @@ struct ElegantTOCPanel: View {
                             .padding(.vertical, 12)
                     }
                     .accessibilityHint("以 Markdown 分享这本书的全部标注")
-
-                    // 长按删除不是自解释的手势，给一行极轻的提示；
-                    // VoiceOver 侧另有命名动作，故对读屏隐藏这行。
-                    Text("轻点跳转 · 长按删除")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(.secondary.opacity(0.7))
-                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

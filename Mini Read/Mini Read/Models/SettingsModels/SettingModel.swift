@@ -160,6 +160,14 @@ final class AppSettings {
     /// 现在两者合并到这里，启动时有一次单向往迁（见 `SettingsWiringMigration`）。
     var maxImageCacheCount: Int = 5
 
+    // 个性化 - 强迫症选项
+    /// 目录面板是否改用系统 sheet 组件（「个性化 → 强迫症选项 → 目录面板使用系统组件」）。
+    ///
+    /// 只影响 iPad：开启后目录与 iPhone 一样走 `.sheet`（NavigationStack 骨架），
+    /// 关闭则保持 ZStack 里的自绘浮层（`.regularMaterial` + 模糊退场）。
+    /// iPhone 的目录本来就是 sheet，本项对它没有可见影响。默认关闭（保持原行为）。
+    var tocPanelUsesSystemSheet: Bool = false
+
     // ⚠️ 已下线（P1-1）：三个 _Dark 变体只被「重置背景」在深色下复制使用，
     //    而那段逻辑本身就是强制深色时代的产物。重置现在按当前
     //    colorScheme 取内置默认值（见 CustomizeSettingsView.resetBackground），
@@ -451,6 +459,9 @@ extension AppSettings {
         appBackgroundGradientEndHex   = "#E2E9F7"
         appBackgroundImageSource      = "AppBG.jpg"
         maxImageCacheCount            = 5
+
+        // 个性化 - 强迫症选项
+        tocPanelUsesSystemSheet       = false
     }
 }
 

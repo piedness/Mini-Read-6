@@ -40,42 +40,61 @@ struct ReaderSearchSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            searchFieldRow
-                .padding(.horizontal, 16)
-                .padding(.top, 28)
-                .padding(.bottom, 10)
+        // 与 `AnnotationEditorView` 同一骨架：NavigationStack + 分组背景 +
+        // inline 标题 + 导航栏承载取消/完成。搜索框留在导航栏下方，
+        // 因为它需要跟着键盘走，不适合放进 toolbar。
+        NavigationStack {
+            VStack(spacing: 0) {
+                searchFieldRow
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 12)
 
-            Divider()
+                contentBody
 
-            contentBody
-
-            if viewModel.searchState == .results {
-                Divider()
-                resultActionBar
+                if viewModel.searchState == .results {
+                    Divider()
+                    resultActionBar
+                }
             }
-        }
-        .onAppear {
-            viewModel.beginSearch()
-            // 等 sheet 转场静默（约 0.25s）再弹键盘，避免转场掉帧。
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled else { return }
-                isFieldFocused = true
+            // 背景挂在 NavigationStack 内部：导航栏保留自己的材质，
+            // 下面整片内容（含四态与结果列表）统一落到分组底色上。
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                        .accessibilityLabel("关闭搜索")
+                        .accessibilityHint("返回阅读")
+                }
+            }
+            .onAppear {
+                viewModel.beginSearch()
+                // 等 sheet 转场静默（约 0.25s）再弹键盘，避免转场掉帧。
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                    isFieldFocused = true
+                }
             }
         }
     }
 
     // MARK: - 输入行
 
+    /// 只剩输入与清空：「关闭」已上移到导航栏的取消位，
+    /// 同一个 sheet 里不留两个关闭入口。
     private var searchFieldRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
             TextField("在本书中搜索", text: queryBinding)
                 .textFieldStyle(.plain)
+                .font(.body)
                 .focused($isFieldFocused)
                 .submitLabel(.search)
                 .onSubmit { viewModel.searchImmediately() }
@@ -89,20 +108,24 @@ struct ReaderSearchSheet: View {
                     isFieldFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
+                        .font(.body)
                         .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索")
             }
-
-            Button {
-                dismiss()
-            } label: {
-                Text("关闭")
-                    .font(.body)
-            }
-            .accessibilityLabel("关闭搜索")
-            .accessibilityHint("返回阅读")
         }
+        // 分组底色上给输入框一个「单元格」底：搜索框是单行控件，
+        // 需要一个边界告诉读者"这里能打字"；笔记编辑器不套这层卡片，
+        // 因为它整片都是输入区。
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+        )
     }
 
     // MARK: - 内容四态
@@ -172,14 +195,18 @@ struct ReaderSearchSheet: View {
     private var resultsList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 8) {
+                LazyVStack(spacing: 10) {
                     ForEach(viewModel.searchResults) { hit in
                         resultRow(hit)
                             .id(hit.id)
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
             }
+            // 键盘占着半屏时，下滑结果列表即可收起键盘，多看到几条命中。
+            .scrollDismissesKeyboard(.interactively)
             // 上一处 / 下一处切换后，把选中项滚进可视区。
             .onChange(of: viewModel.selectedSearchHitID) { _, selected in
                 guard let selected else { return }
@@ -197,34 +224,44 @@ struct ReaderSearchSheet: View {
         Button {
             viewModel.jump(to: hit)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(hit.displayChapterTitle)
                         .font(.subheadline)
                         .fontWeight(.semibold)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Spacer(minLength: 12)
+                    Spacer(minLength: 0)
                     Text("第 \(hit.displayPageNumber) 页")
-                        .font(.caption)
+                        .font(.footnote)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
                 Text(contextAttributed(hit))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .font(.callout)
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineSpacing(3)
+                    .lineLimit(3)
                     .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.16)
+                            : Color(uiColor: .secondarySystemGroupedBackground)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : .clear, lineWidth: 1)
             )
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         // VoiceOver：一行读完整条命中（章 / 页 / 上下文），而不是拆成三个元素。
@@ -257,44 +294,74 @@ struct ReaderSearchSheet: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("找到 \(viewModel.searchResults.count) 处")
-                    .font(.footnote)
-                    .fontWeight(.medium)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
                 if viewModel.searchResults.count >= ChapterSearch.maxHitsPerBook {
                     Text("已显示前 \(ChapterSearch.maxHitsPerBook) 处")
-                        .font(.caption2)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 } else if viewModel.searchProgress.isIndexing {
                     Text(indexingText)
-                        .font(.caption2)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
             .accessibilityElement(children: .combine)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Button {
-                viewModel.selectAdjacentSearchHit(offset: -1)
-            } label: {
-                Label("上一处", systemImage: "chevron.up")
-                    .font(.footnote)
+            HStack(spacing: 8) {
+                stepButton(
+                    title: "上一处",
+                    systemImage: "chevron.up",
+                    enabled: viewModel.canSelectPreviousSearchHit,
+                    hint: "跳到上一处命中"
+                ) {
+                    viewModel.selectAdjacentSearchHit(offset: -1)
+                }
+                stepButton(
+                    title: "下一处",
+                    systemImage: "chevron.down",
+                    enabled: viewModel.canSelectNextSearchHit,
+                    hint: "跳到下一处命中"
+                ) {
+                    viewModel.selectAdjacentSearchHit(offset: 1)
+                }
             }
-            .disabled(!viewModel.canSelectPreviousSearchHit)
-            .accessibilityLabel("上一处")
-            .accessibilityHint("跳到上一处命中")
-
-            Button {
-                viewModel.selectAdjacentSearchHit(offset: 1)
-            } label: {
-                Label("下一处", systemImage: "chevron.down")
-                    .font(.footnote)
-            }
-            .disabled(!viewModel.canSelectNextSearchHit)
-            .accessibilityLabel("下一处")
-            .accessibilityHint("跳到下一处命中")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
+    }
+
+    /// 上一处 / 下一处：胶囊按钮，高度补到 44pt 命中区，比裸文字按钮好点得多。
+    private func stepButton(
+        title: String,
+        systemImage: String,
+        enabled: Bool,
+        hint: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                )
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
     }
 
     private var indexingText: String {

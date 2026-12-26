@@ -15,7 +15,7 @@
 //
 //  属性值是 String（`ReaderTextRole.rawValue`），与富文本一起被 NSKeyedArchiver
 //  归档，跨进程稳定。旧缓存没有这些属性 → 角色为 `.body`、图片退化为「插图」，
-//  不会崩；`ChapterTypography.contentSchemaVersion` 升到 v5 后旧缓存本就不再命中，
+//  不会崩；`ChapterTypography.contentSchemaVersion` 已升至 v7，旧缓存本就不再命中，
 //  这里只是解档层的防御。
 //
 

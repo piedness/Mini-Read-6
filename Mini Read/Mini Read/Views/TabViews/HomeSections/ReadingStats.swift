@@ -34,8 +34,8 @@ extension Font {
 /// 算出来却没有任何地方展示（编译器也在警告 `streak` 未使用）。
 ///
 /// 现在所有数字都来自 `ReadingStatsEngine` 的同一份快照：
-/// 与「阅读数据」详情页、个人页读的是同一个 `ReadingStatsOverview`，
-/// 因此「今日 / 本周 / 连续天数」在三处必然一致。
+/// 与「阅读数据」详情页读的是同一个 `ReadingStatsOverview`，
+/// 因此「今日 / 本周 / 连续天数」在两处必然一致。
 struct ReadingStatsRow: View {
 
     @Query(sort: \ReadingSession.endedAt)

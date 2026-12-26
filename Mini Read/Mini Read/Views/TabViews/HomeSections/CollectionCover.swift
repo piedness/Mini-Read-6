@@ -443,7 +443,16 @@ struct CollectionArtwork: View {
 
     private var emptyCover: some View {
         ZStack {
-            Color.primary.opacity(0.2)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                // `strokeBorder` 而不是 `stroke`：描边向内收半个线宽，
+                // 落在书位轮廓以内，与上面那层填充严丝合缝。
+                .strokeBorder(
+                    Color.primary.opacity(0.24),
+                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                )
 
             Image(systemName: "books.vertical")
                 .font(.system(size: side * 0.20, weight: .light))

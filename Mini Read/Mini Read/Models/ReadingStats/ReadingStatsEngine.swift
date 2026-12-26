@@ -238,10 +238,12 @@ nonisolated struct ReadingStatsOverview: Sendable {
     let activeDays: Int
     let firstSession: Date?
     let recentDays: [ReadingStatsDay]
-    /// 最近 84 天（含今天）的逐日时长，供个人页热力图直接用。
+    /// 最近 84 天（含今天）的逐日时长，供统计页「阅读活跃度」卡直接用。
     ///
-    /// 个人页原先自己按天扫一遍 session；同一件事在引擎里已经算过
+    /// 该卡原先长在个人页，自己按天扫一遍 session；同一件事在引擎里已经算过
     /// （`daySeconds` 就是按本地日边界切分的结果），再算一遍只会让两处漂移。
+    /// 注意窗口起点是「今天往前 83 天」，**不落在周日**：展示方要按首日的
+    /// 真实 weekday 补空位，列才是自然周（见 `ReadingStatsActivityCard`）。
     let heatmapDays: [ReadingStatsDay]
     let finishedBooks: Int
 }
@@ -307,7 +309,7 @@ nonisolated struct ReadingStatsInsights: Sendable {
     let bookmarksTotal: Int
     /// 累计读完的章节数（不限窗口）。
     ///
-    /// 个人页的「已读章节」是累计值；`chaptersInRange` 只统计当前窗口，
+    /// 「已读章节」按累计口径给出；`chaptersInRange` 只统计当前窗口，
     /// 两者混用会让同一张卡在不同页面显示不同数字。
     let chaptersReadTotal: Int
     /// 每小时书签数——比「书签总数」更能反映精读程度。
@@ -434,7 +436,7 @@ nonisolated enum ReadingStatsEngine {
             )
         }
 
-        // 个人页热力图：84 天（12 周），与卡片标题「最近 84 天」一致。
+        // 统计页「阅读活跃度」卡：84 天（12 周），与卡片标题「最近 84 天」一致。
         var heatmapDays: [ReadingStatsDay] = []
         heatmapDays.reserveCapacity(84)
         for offset in stride(from: 83, through: 0, by: -1) {

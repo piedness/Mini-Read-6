@@ -11,12 +11,16 @@
 //
 //  ## 布局
 //  - **紧凑宽度**（iPhone、iPad 分屏窄栏）：单列。首屏只留一个主角——
-//    今日时长 + 近 14 天；其下才是详细统计。
+//    今日时长 + 近 14 天；其下是 84 天活跃度，再往下才是详细统计。
 //  - **常规宽度 ≥ 900pt**（iPad 横屏 / 竖屏全屏）：仪表盘布局。首屏
-//    Hero 通栏，趋势图铺满整行；其余卡片分两列
-//    （左：时段、单次；右：洞察、作者）。
+//    Hero 与 84 天活跃度并排（两者都是固定窗口，不随范围变化）；
+//    趋势图铺满整行；其余卡片分两列（左：时段、单次；右：洞察、作者）。
 //  - **辅助功能字号**：无论多宽都退回单列。两列在 AX 字号下会被压成
 //    两条竖线，宁可让用户多滚两下。
+//
+//  ## 首屏与详细统计的分界
+//  `detailHeader` 承诺「以下数据按所选范围统计」。今日 / 连续 / 近 14 天 /
+//  最近 84 天都是固定窗口，必须放在它**之上**，否则口径与标题对不上。
 //
 //  ## 数据从哪来
 //  唯一来源是 `ReadingSession`（阅读器退出/切后台时写入）加上章节已读
@@ -122,6 +126,8 @@ struct ReadingStatsView: View {
                 sparklineHeight: layout.sparklineHeight
             )
 
+            ReadingStatsActivityCard(overview: snapshot.overview, accent: accent)
+
             detailHeader(wide: false)
 
             trendCard(snapshot, layout: layout)
@@ -139,12 +145,21 @@ struct ReadingStatsView: View {
     @ViewBuilder
     private func wideContent(_ snapshot: ReadingStatsSnapshot, layout: StatsLayout) -> some View {
         VStack(alignment: .leading, spacing: layout.rowSpacing) {
-            ReadingStatsHero(
-                overview: snapshot.overview,
-                accent: accent,
-                sparklineHeight: layout.sparklineHeight,
-                numberScale: 1.15
-            )
+            // 首屏两张卡都是固定窗口：今日 / 连续 / 近 14 天，与最近 84 天。
+            // 并排而不是各占一行——84 天网格铺满 1180pt 会被拉成一条扁带，
+            // 给它一个约 420pt 的列宽，格子才仍是格子。
+            HStack(alignment: .top, spacing: layout.columnSpacing) {
+                ReadingStatsHero(
+                    overview: snapshot.overview,
+                    accent: accent,
+                    sparklineHeight: layout.sparklineHeight,
+                    numberScale: 1.15
+                )
+                .frame(maxWidth: .infinity)
+
+                ReadingStatsActivityCard(overview: snapshot.overview, accent: accent)
+                    .frame(width: 420)
+            }
 
             detailHeader(wide: true)
 
@@ -370,7 +385,7 @@ struct ReadingStatsView: View {
 
     private func reload() async {
         // 模型 → 值类型快照的口径只有 `ReadingStatsInput` 那一个初始化器：
-        // 首页、个人页、本页三处传的是同一批字段，数字才不会互相打架。
+        // 首页与本页传的是同一批字段，数字才不会互相打架。
         let input = ReadingStatsInput(
             range: range,
             sessions: sessions,

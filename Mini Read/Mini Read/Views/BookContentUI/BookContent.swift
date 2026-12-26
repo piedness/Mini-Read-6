@@ -78,6 +78,46 @@ struct BookContentView: View {
         reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.28)
     }
 
+    /// 目录浮层（iPad）退场动画。
+    ///
+    /// 比进场（`spring(response: 0.35)`）明显更长：退场多了「模糊 + 微缩 + 淡出」
+    /// 三段叠加，时间太短读者只会看到"闪一下"，模糊根本来不及被看见。
+    /// reduceMotion 下退回短淡出（转场里的模糊半径同时归零，见 `contentPanelTransition`）。
+    private var contentPanelDismissAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.55)
+    }
+
+    /// 目录浮层（iPad）的进出转场：进场沿用缩放淡入，退场改为模糊淡出。
+    private var contentPanelTransition: AnyTransition {
+        .asymmetric(
+            insertion: .scale(scale: 0.3, anchor: .center).combined(with: .opacity),
+            removal: .tocPanelDismiss(blurRadius: reduceMotion ? 0 : 16)
+        )
+    }
+
+    /// 目录面板关闭后，到可以呈现下一张 sheet 的等待窗。
+    ///
+    /// 目录走系统 sheet 时退场约 320ms（iPhone 恒为 sheet；iPad 开启「目录面板
+    /// 使用系统组件」后也是 sheet）；iPad 的自绘浮层要等退场动画（0.55s）跑完
+    /// 再让搜索 sheet 进场，两段动画不叠在一起。
+    private var contentPanelDismissSettleDelay: TimeInterval {
+        guard showsTOCOverlay else { return 0.32 }
+        return reduceMotion ? 0.16 : 0.3
+    }
+
+    /// 目录面板是否以系统 sheet 呈现。
+    ///
+    /// iPhone 恒为 true（目录本来就是 sheet）；iPad 由「设置 → 个性化 → 强迫症选项 →
+    /// 目录面板使用系统组件」决定。两个分支互斥，见 `showsTOCOverlay`。
+    private var showsTOCPanelAsSheet: Bool {
+        !isRegular || readerSettings.tocPanelUsesSystemSheet
+    }
+
+    /// 目录面板是否以 ZStack 自绘浮层呈现（仅 iPad 且未开启「目录面板使用系统组件」）。
+    private var showsTOCOverlay: Bool {
+        isRegular && !readerSettings.tocPanelUsesSystemSheet
+    }
+
     /// `fullScreenCover` 的 zoom 转场静默窗。
     ///
     /// 为什么不直接在 `canOpenReader` 一变 true 就把阅读器建出来：
@@ -251,7 +291,11 @@ struct BookContentView: View {
                         // 与改造前 SwiftUI 的 simultaneousGesture 行为一致。
                         toggleReaderChrome()
                         if isShowContentPanel {
-                            setContentPanelVisible(false)
+                            // 原来没包 withAnimation：点纸面收面板是"瞬消"，
+                            // 与其它关闭入口（选章 / 再点目录按钮）的退场不一致。
+                            withAnimation(contentPanelDismissAnimation) {
+                                setContentPanelVisible(false)
+                            }
                         }
                     },
                     onSearchHostReady: { host in
@@ -325,31 +369,21 @@ struct BookContentView: View {
                 .accessibilityHidden(hasFirstPageShown)
             }
             
-            // 目录 float panel
-            if isShowContentPanel {
-                //iPad 目录面板动画：
-                if isRegular{
-                    ElegantTOCPanel(viewModel: contentsViewModel, showsAnnotationCount: readerSettings.showNoteCount) {
-                        // ✅ 选章节后，带动画关闭面板
-                        withAnimation(.spring(response: 0.5, dampingFraction: 1)) {
-                            setContentPanelVisible(false)
-                        }
+            // 目录 float panel（iPad 默认；开启「目录面板使用系统组件」后改走下方 sheet）
+            if isShowContentPanel, showsTOCOverlay {
+                ElegantTOCPanel(viewModel: contentsViewModel, showsAnnotationCount: readerSettings.showNoteCount) {
+                    // ✅ 选章节后，带动画关闭面板
+                    withAnimation(contentPanelDismissAnimation) {
+                        setContentPanelVisible(false)
                     }
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(.regularMaterial)
-                        )
-                        .frame(width: 600,height: 550)
-                        .transition(
-                            .asymmetric(
-                                insertion: .scale(scale: 0.88, anchor: .center)
-                                    .combined(with: .opacity),
-                                removal: .scale(scale: 0.88, anchor: .center)
-                                    .combined(with: .opacity)
-                            )
-                        )
-                        .zIndex(1)
                 }
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(.regularMaterial)
+                    )
+                    .frame(width: 600,height: 550)
+                    .transition(contentPanelTransition)
+                    .zIndex(1)
             }
         }
         // 失败态的交叉淡入挂在 **ZStack（共同祖先）** 上，value 取三态身份
@@ -366,11 +400,17 @@ struct BookContentView: View {
         // 里的一次整章重排，视觉上就是「键盘一弹，整页文字跳一下 + 掉帧」。
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .preferredColorScheme(chromeScheme)
+        // 目录面板的 sheet 呈现：iPhone 恒走这里；iPad 在「个性化 → 强迫症选项 →
+        // 目录面板使用系统组件」开启时也走这里（与 iPhone 同一套 NavigationStack 骨架）。
         .sheet(isPresented: Binding(
-            get: { isShowContentPanel && !isRegular },
+            get: { isShowContentPanel && showsTOCPanelAsSheet },
             set: { setContentPanelVisible($0) }
         )){
-            ElegantTOCPanel(viewModel: contentsViewModel, showsAnnotationCount: readerSettings.showNoteCount) {
+            ElegantTOCPanel(
+                viewModel: contentsViewModel,
+                showsAnnotationCount: readerSettings.showNoteCount,
+                isPresentedAsSheet: true
+            ) {
                 // ✅ 选章节后，带动画关闭面板
                 withAnimation(.spring(response: 0.5, dampingFraction: 1)) {
                     setContentPanelVisible(false)
@@ -388,7 +428,7 @@ struct BookContentView: View {
             }
         }) {
             ReaderSearchSheet(viewModel: contentsViewModel)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
         // MARK: - 浮动控件
@@ -643,11 +683,12 @@ struct BookContentView: View {
             return
         }
         if isShowContentPanel {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            let settleDelay = contentPanelDismissSettleDelay
+            withAnimation(contentPanelDismissAnimation) {
                 setContentPanelVisible(false)
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(320))
+                try? await Task.sleep(for: .seconds(settleDelay))
                 guard !Task.isCancelled, !isShowContentPanel, !isShowSearchSheet else { return }
                 setSearchSheetPresented(true)
             }
@@ -685,7 +726,8 @@ struct BookContentView: View {
     /// 打开 / 收起目录面板。
     private func presentContentPanel() {
         if isShowContentPanel {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            // 退场走更长的「模糊 + 微缩 + 淡出」，与选章 / 点纸面关闭同一口径。
+            withAnimation(contentPanelDismissAnimation) {
                 setContentPanelVisible(false)
             }
             return

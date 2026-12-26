@@ -264,7 +264,7 @@ enum StoreBootstrap {
 
         for failure in failures {
             lines.append("")
-            lines.append("── 第 \(failure.attempt) 次尝试 · \(failure.path == .current ? "当前版本 + 迁移计划" : "只读（V1，不迁移）") · \(ISO8601DateFormatter().string(from: failure.occurredAt))")
+            lines.append("── 第 \(failure.attempt) 次尝试 · \(failure.path == .current ? "当前版本 + 迁移计划" : "只读（当前版本，不保存）") · \(ISO8601DateFormatter().string(from: failure.occurredAt))")
             lines.append(failure.diagnostics)
         }
         return lines.joined(separator: "\n")

@@ -188,39 +188,12 @@ final class TextRenderView: UIView, AnnotationStateObserver, SelectionStateObser
         let rects = lineRects(for: range)
         guard !rects.isEmpty else { return }
 
-        // 1. 底色：方角色块。参考图是方角 + 细边框，不是圆角。
+        // 只铺底色：方角色块，不描边。蓝色细框会把正文切成一个个格子，
+        // 和纸面气质打架；填充色已经足够标出选区，边界交给两端手柄表达。
         context.setFillColor(UIColor.systemBlue.withAlphaComponent(0.18).cgColor)
         for rect in rects {
             context.fill(rect)
         }
-
-        // 2. 细边框：左右两边每行都画；上/下边只在选区真正开始/结束的页画。
-        //    跨页选区在中间页上不应该出现横线。
-        guard let pageRange = chapterLayout.characterRange(forPage: pageIndex) else { return }
-        let startsHere = NSLocationInRange(range.location, pageRange)
-        let endsHere = NSLocationInRange(NSMaxRange(range) - 1, pageRange)
-
-        context.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.9).cgColor)
-        context.setLineWidth(1)
-
-        for (index, rect) in rects.enumerated() {
-            context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            context.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-            context.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-            context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-
-            // 每行是一个独立的文字块：顶边/底边逐行画，行距处自然留白。
-            // 只有跨页延续的那一端不画，避免在页边界多出一条横线。
-            if index > 0 || startsHere {
-                context.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-            }
-            if index < rects.count - 1 || endsHere {
-                context.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-                context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            }
-        }
-        context.strokePath()
     }
 
     /// 某个字符区间在本页上的行矩形。

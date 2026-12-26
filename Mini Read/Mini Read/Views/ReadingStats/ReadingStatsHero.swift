@@ -124,7 +124,16 @@ struct ReadingStatsHero: View {
         guard overview.totalSeconds > 0 else {
             return "读上几分钟，今天就会出现在这里"
         }
-        return "本周 \(StatsFormat.duration(overview.weekSeconds)) · 累计 \(StatsFormat.duration(overview.totalSeconds))"
+        var parts = [
+            "本周 \(StatsFormat.duration(overview.weekSeconds))",
+            "累计 \(StatsFormat.duration(overview.totalSeconds))"
+        ]
+        // 「已读完 N 本」原本只在个人页的四张卡里；那一页与本详情页重复被删，
+        // 这个别处没有的指标并到累计旁边——同为全量口径，不与本期数字混排。
+        if overview.finishedBooks > 0 {
+            parts.append("读完 \(overview.finishedBooks) 本")
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: 连续天数

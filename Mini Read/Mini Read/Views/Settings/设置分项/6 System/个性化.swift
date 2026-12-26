@@ -153,7 +153,22 @@ struct CustomizeSettingsView: View {
             } header: {
                 backgroundSectionHeader
             }
-            
+
+            // ── 强迫症选项 ────────────────────────────────────────────────
+            Section {
+                Toggle(isOn: tocPanelUsesSystemSheetBinding) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("目录面板使用系统组件")
+                        Text("仅影响 iPad：开启后目录改用系统 sheet 呈现；关闭则保持原浮层样式。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("目录面板使用系统组件")
+                .accessibilityHint("开启后 iPad 的目录面板改用系统 sheet 呈现，关闭则保持原浮层。仅在 iPad 上生效。")
+            } header: {
+                Text("强迫症选项")
+            }
             
 
         }
@@ -347,6 +362,25 @@ struct CustomizeSettingsView: View {
                 if !src.isEmpty, !imageHistory.filenames.contains(src) {
                     settings.appBackgroundImageSource = imageHistory.filenames.first ?? ""
                 }
+            }
+        )
+    }
+
+    // MARK: - 强迫症选项
+
+    /// 「目录面板使用系统组件」。
+    ///
+    /// 只影响 iPad 的目录呈现方式（ZStack 自绘浮层 ↔ 系统 sheet），与正文排版无关，
+    /// 因此**不广播** `.appSettingsDidChange`——那会让阅读器白重排一次。
+    /// 立即 `save()`：读者改完常常直接切回书库开书，不能等 SwiftData 的自动保存。
+    private var tocPanelUsesSystemSheetBinding: Binding<Bool> {
+        Binding(
+            get: { settings.tocPanelUsesSystemSheet },
+            set: { newValue in
+                guard settings.tocPanelUsesSystemSheet != newValue else { return }
+                settings.tocPanelUsesSystemSheet = newValue
+                try? modelContext.save()
+                triggerHaptic(.light)
             }
         )
     }

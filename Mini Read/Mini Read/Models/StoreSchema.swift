@@ -29,11 +29,13 @@
 //  都会崩。P0-3 落地时把它拆了：**不再保留形状相同的空版本**，版本号只出现在形状真正
 //  不同的地方。
 //
-//  因此当前只有两级：
-//    V1（1.0.0）历史形状，`PageProgress` 没有 `characterOffset`
-//    V2（2.0.0）当前形状，`PageProgress.characterOffset: Int?`
+//  因此当前有四级（相邻形状互不相同）：
+//    V1（1.0.0）历史形状，`PageProgress` 没有 `characterOffset`、`AppSettings` 61 字段
+//    V2（2.0.0）`PageProgress.characterOffset: Int?`（P0-3）
+//    V3（3.0.0）`AppSettings.appAppearanceMode`，62 字段（P1-2）
+//    V4（4.0.0）`AppSettings.tocPanelUsesSystemSheet`，63 字段（当前形状）
 //  P0-4 期间打过 2.0.0 戳的 store 形状与 V1 相同，校验和也因此与 V1 相同，
-//  打开时会被识别成 V1 并正常迁到新的 V2（harness 有专项验证）。
+//  打开时会被识别成 V1 并正常迁到当前版本（harness 有专项验证）。
 //
 //  ## 历史形状要冻结成独立类型
 //  版本枚举里直接引用顶层模型类型，只有在「该模型从此不再改」时才成立。`PageProgress`
@@ -44,12 +46,12 @@
 //  里的 `PageProgress` 一致。
 //
 //  ## 下一次改 schema 时怎么加版本（给后来者）
-//  1. 先用 `Schema(versionedSchema: StoreSchemaV2.self)` 建一个真实 store 做基线；
+//  1. 先用 `Schema(versionedSchema: CurrentStoreSchema.self)` 建一个真实 store 做基线；
 //  2. 复制被改动的模型为冻结副本（放 `LegacyStoreModels`，或在新的旧版本枚举里），
 //     让**旧版本**引用冻结副本、新版本引用顶层类型。不要改已有冻结副本的字段；
-//  3. 新增 `StoreSchemaV3`（3.0.0），`models` 指向改完之后的类型；
-//  4. `StoreMigrationPlan.schemas` 追加 V3，`stages` 追加 V2 → V3；
-//  5. 把 `CurrentStoreSchema` 改指向 V3；
+//  3. 新增下一个版本枚举 `StoreSchemaV5`（5.0.0），`models` 指向改完之后的类型；
+//  4. `StoreMigrationPlan.schemas` 追加 V5，`stages` 追加 V4 → V5；
+//  5. 把 `CurrentStoreSchema` 改指向 V5；
 //  6. **不要**为了"补一个版本戳"新增形状相同的版本——见上面那条崩溃；
 //  7. DEBUG 下有守卫：版本号严格递增、相邻版本都有 stage、CurrentStoreSchema 指向最新。
 //
@@ -88,7 +90,7 @@ nonisolated enum LegacyStoreModels {
     /// P1-2 新增 `appAppearanceMode`（String，带默认值）是一次 schema 变化。若 V1/V2 继续
     /// 引用顶层 `AppSettings`，它们的形状会跟着漂移（61 字段 → 62 字段），历史 store 的
     /// 校验和就再也匹配不上任何 stage，升级路径断掉（见文件头的「漂移」说明）。因此这里
-    /// 冻结一份 61 字段的副本，V1/V2 引用它、V3 引用顶层类型。
+    /// 冻结一份 61 字段的副本，V1/V2 引用它；V3 及之后的形状见 `LegacyStoreModelsV3`。
     ///
     /// 字段名、类型与顺序必须和 P1-1 时代的 `AppSettings` 一字不差；默认值只在新实体
     /// 创建时用到（迁移不会新建），但为求忠实也一并照抄。
@@ -174,6 +176,101 @@ nonisolated enum LegacyStoreModels {
     }
 }
 
+/// V3 时代（P1-2 → 2026-12-26）`AppSettings` 的冻结形状：62 字段。
+///
+/// 与 `LegacyStoreModels.AppSettings`（61 字段）的差别只有 `appAppearanceMode`；
+/// 与顶层 `AppSettings`（63 字段）的差别只有 `tocPanelUsesSystemSheet`。
+/// V3 引用这份副本、V4 起引用顶层类型——顶层再加字段时，V3 的形状不能跟着漂移。
+///
+/// 为什么另起一个枚举而不是塞进 `LegacyStoreModels`：SwiftData 的实体名取类型名本身
+/// （嵌套不带外层名），两个冻结副本都必须叫 `AppSettings` 才能对上旧 store 的实体名，
+/// 同一个枚举里放不下两个同名嵌套类。
+nonisolated enum LegacyStoreModelsV3 {
+
+    @Model
+    final class AppSettings {
+
+        var fontFamily: String = "LXGWWenKai"
+        var fontSize: Double = 28.0
+        var lineSpacing: Double = 20
+        var paragraphSpacing: Double = 30
+        var letterSpacing: Double = 0.0
+        var marginTop: Double = 110.0
+        var marginBottom: Double = 85.0
+        var marginLeft: Double = 40.0
+        var marginRight: Double = 40.0
+        var textAlignment: String = "justified"
+        var firstLineIndent: Bool = true
+
+        var currentTheme: String = "default"
+        var customBackgroundColor: String = "#FFFFFF"
+        var customTextColor: String = "#000000"
+        var customLinkColor: String = "#007AFF"
+        var customSelectionColor: String = "#FFD700"
+
+        // 冻结值 "system" = 当时 `AppAppearanceMode.system.rawValue`。
+        var appAppearanceMode: String = "system"
+        var followSystemAppearance: Bool = true
+
+        var readingBackgroundMode: String = "color"
+        var readingBackgroundColorHex: String = "#F8F2E8"
+        var readingBackgroundImageSource: String = "PageBackground2.jpg"
+
+        var pageTransitionStyle: String = "slide"
+        var volumeKeysTurn: Bool = false
+
+        var showPageNumber: Bool = true
+        var pageNumberPosition: String = "bottom center"
+        var pageNumberFormat: String = "book"
+        var showChapterTitle: Bool = false
+        var chapterTitlePosition: String = "top center"
+        var autoHideToolbar: Bool = true
+        var toolbarHideDelay: Double = 3.0
+        var keepScreenOn: Bool = true
+        var restoreReaderOnLaunch: Bool = false
+
+        var libraryViewMode: String = "grid"
+        var listViewStyle: String = "standard"
+        var sortBy: String = "dateAddedNew"
+
+        var duplicateHandling: String = "skip"
+
+        var storageLocation: String = "local"
+        var cacheSizeLimit: Int = 500
+        // 冻结值 2 = 当时 `AppSettings.defaultPreloadPages` 的取值。
+        var preloadPages: Int = 2
+        var imageCacheQuality: String = "standard"
+        var autoCleanCache: Bool = true
+
+        var defaultHighlightColor: String = "yellow"
+        var highlightOpacity: Double = 0.3
+        var defaultAnnotationStyle: String = "highlight"
+        var annotationLineWeight: String = "standard"
+        var showNoteIndicators: Bool = true
+        var noteIndicatorStyle: String = "bar"
+        var showNoteCount: Bool = true
+
+        var appLanguage: String = "system"
+        var dateFormat: String = "system"
+        var hapticFeedback: Bool = true
+        var developerMode: Bool = false
+
+        var appTintColorHex: String = "#6B7280"
+        var appBackgroundMode: String = "image"
+        var appBackgroundColorHex: String = "#242424"
+        var appBackgroundGradientStartHex: String = "#F8FAFF"
+        var appBackgroundGradientEndHex: String = "#E2E9F7"
+        var appBackgroundImageSource: String = "AppBG.jpg"
+        var maxImageCacheCount: Int = 5
+
+        var appBackgroundColorHex_Dark: String = "#242424"
+        var appBackgroundGradientStartHex_Dark: String = "#F8FAFF"
+        var appBackgroundGradientEndHex_Dark: String = "#E2E9F7"
+
+        init() {}
+    }
+}
+
 // MARK: - V1 · 历史形状（所有已发布版本写出的 store）
 
 /// 历史上每个已发布版本写出的 store 形状。无显式版本号，等同 SwiftData 默认的 1.0.0。
@@ -224,15 +321,41 @@ nonisolated enum StoreSchemaV2: VersionedSchema {
     }
 }
 
-// MARK: - V3 · 当前版本（AppSettings 带三态外观）
+// MARK: - V3 · AppSettings 带三态外观
 
-/// 当前形状：`AppSettings` 增加 `appAppearanceMode: String`（P1-2）。
+/// V3 形状：`AppSettings` 增加 `appAppearanceMode: String`（P1-2），62 字段。
 ///
-/// `AppSettings` 从「冻结的 61 字段副本」切回顶层类型（62 字段）；`followSystemAppearance`
-/// 列仍保留，只是数值由 `AppAppearanceMigration` 一次性折算后冻结。
+/// `AppSettings` 从「冻结的 61 字段副本」切到 `LegacyStoreModelsV3.AppSettings`
+/// （冻结的 62 字段副本）；`followSystemAppearance` 列仍保留，只是数值由
+/// `AppAppearanceMigration` 一次性折算后冻结。
 nonisolated enum StoreSchemaV3: VersionedSchema {
 
     static var versionIdentifier: Schema.Version { Schema.Version(3, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        [
+            bookItem.self,
+            ReadingProgressRecord.self,
+            LegacyStoreModelsV3.AppSettings.self,
+            PageProgress.self,
+            ReadingSession.self,
+            Bookmark.self,
+            ReaderAnnotation.self,
+            BookCollection.self
+        ]
+    }
+}
+
+// MARK: - V4 · 当前版本（AppSettings 带目录面板呈现偏好）
+
+/// 当前形状：`AppSettings` 增加 `tocPanelUsesSystemSheet: Bool`（设置 → 个性化 → 强迫症选项），
+/// 63 字段。
+///
+/// `AppSettings` 从「冻结的 62 字段副本」切回顶层类型（63 字段）；新增列带默认值
+/// `false`，轻量迁移自动给旧行补上，行为与迁移前（iPad 用自绘浮层）一致。
+nonisolated enum StoreSchemaV4: VersionedSchema {
+
+    static var versionIdentifier: Schema.Version { Schema.Version(4, 0, 0) }
 
     static var models: [any PersistentModel.Type] {
         [
@@ -254,7 +377,7 @@ nonisolated enum StoreSchemaV3: VersionedSchema {
 ///
 /// 容器一律用 `Schema(versionedSchema: CurrentStoreSchema.self)` 构建，而不是手写
 /// `Schema([...])`：前者带着版本号，迁移计划才知道要迁到哪。
-typealias CurrentStoreSchema = StoreSchemaV3
+typealias CurrentStoreSchema = StoreSchemaV4
 
 // MARK: - 迁移计划
 
@@ -265,7 +388,7 @@ nonisolated enum StoreMigrationPlan: SchemaMigrationPlan {
     ///
     /// 硬约束：相邻版本形状不同。形状相同的两个版本无法区分，见文件头的崩溃说明。
     static var schemas: [any VersionedSchema.Type] {
-        [StoreSchemaV1.self, StoreSchemaV2.self, StoreSchemaV3.self]
+        [StoreSchemaV1.self, StoreSchemaV2.self, StoreSchemaV3.self, StoreSchemaV4.self]
     }
 
     /// 相邻版本之间的迁移步骤。`schemas` 里每一对相邻版本都应当在这里有一条 stage。
@@ -278,7 +401,11 @@ nonisolated enum StoreMigrationPlan: SchemaMigrationPlan {
             // P1-2：给 AppSettings 加带默认值的 String（appAppearanceMode）。轻量迁移
             // 自动给旧行补上默认值 "system"（跟随系统），与迁移前的强制深色行为在
             // 外观层一致；真正的旧布尔折算由 `AppAppearanceMigration` 在启动时完成。
-            .lightweight(fromVersion: StoreSchemaV2.self, toVersion: StoreSchemaV3.self)
+            .lightweight(fromVersion: StoreSchemaV2.self, toVersion: StoreSchemaV3.self),
+
+            // 2026-12-26：给 AppSettings 加带默认值的 Bool（tocPanelUsesSystemSheet）。
+            // 轻量迁移自动给旧行补上 false = 保持原行为（iPad 目录走 ZStack 自绘浮层）。
+            .lightweight(fromVersion: StoreSchemaV3.self, toVersion: StoreSchemaV4.self)
         ]
     }
 }

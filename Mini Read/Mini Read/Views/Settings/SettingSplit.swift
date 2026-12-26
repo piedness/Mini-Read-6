@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+internal import UIKit
 
 // MARK: - 路由枚举
 enum SettingsRoute: Hashable, CaseIterable {
@@ -26,8 +27,8 @@ struct SettingsItem: Identifiable, Hashable {
     var id: SettingsRoute { route }
     let route: SettingsRoute
     let label: String
+    /// SF Symbol 名称。图标统一走墨色单色（见 `SettingsIcon`），不再逐项配色。
     let icon: String
-    let iconColor: Color
 }
 
 enum SettingsGroup: String, CaseIterable, Identifiable {
@@ -43,30 +44,30 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
         switch self {
         case .system:
             return [
-                SettingsItem(route: .general,     label: "通用设置",   icon: "gearshape.fill",        iconColor: .gray),
-                SettingsItem(route: .customize,   label: "个性化",     icon: "heart.text.square.fill", iconColor: .pink)
+                SettingsItem(route: .general,   label: "通用设置", icon: "gearshape.fill"),
+                SettingsItem(route: .customize, label: "个性化",   icon: "paintpalette.fill")
             ]
         case .reading:
             return [
-                SettingsItem(route: .themeColor,   label: "主题与色彩", icon: "paintbrush.fill",      iconColor: .purple),
-                SettingsItem(route: .typography,   label: "文字排版",   icon: "textformat",           iconColor: .blue),
-                SettingsItem(route: .pageTurning,  label: "翻页与交互", icon: "hand.tap.fill",        iconColor: .orange),
-                SettingsItem(route: .readingAssist, label: "辅助功能",  icon: "eye.fill",             iconColor: .green)
+                SettingsItem(route: .themeColor,    label: "主题与色彩", icon: "paintbrush.fill"),
+                SettingsItem(route: .typography,    label: "文字排版",   icon: "textformat.size"),
+                SettingsItem(route: .pageTurning,   label: "翻页与交互", icon: "hand.tap.fill"),
+                SettingsItem(route: .readingAssist, label: "辅助功能",   icon: "accessibility")
             ]
         case .library:
             return [
-                SettingsItem(route: .libraryView,  label: "视图与组织", icon: "square.grid.2x2.fill", iconColor: .indigo),
-                SettingsItem(route: .importFormat, label: "导入与格式", icon: "arrow.down.doc.fill",  iconColor: .teal),
-                SettingsItem(route: .storage,      label: "存储管理",   icon: "internaldrive.fill",   iconColor: .gray)
+                SettingsItem(route: .libraryView,  label: "视图与组织", icon: "square.grid.2x2.fill"),
+                SettingsItem(route: .importFormat, label: "导入与格式", icon: "arrow.down.doc.fill"),
+                SettingsItem(route: .storage,      label: "存储管理",   icon: "internaldrive.fill")
             ]
         case .notes:
             return [
-                SettingsItem(route: .highlight,   label: "高亮与标注", icon: "highlighter",          iconColor: .yellow)
+                SettingsItem(route: .highlight, label: "高亮与标注", icon: "highlighter")
             ]
         case .other:
             return [
-                SettingsItem(route: .performance, label: "性能优化",   icon: "speedometer",      iconColor: .mint),
-                SettingsItem(route: .about,       label: "关于与帮助", icon: "info.circle.fill", iconColor: .gray)
+                SettingsItem(route: .performance, label: "性能优化",   icon: "speedometer"),
+                SettingsItem(route: .about,       label: "关于与帮助", icon: "info.circle.fill")
             ]
         }
     }
@@ -79,12 +80,20 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Query private var settings: [AppSettings]
-    @State private var showProfile: Bool = false
     @State private var selectedRoute: SettingsRoute? = nil
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var detailNavigationID = UUID()
     @State private var detailEntranceStep = 0
     @State private var hasPerformedInitialEntrance = false
+
+    /// 顶部那一行只管头像，不再是统计入口。
+    ///
+    /// 它原来弹出 `ProfileView`，而那一页的四张指标卡与「阅读数据」详情页重复、
+    /// 且四张卡全部 push 到同一页。ProfileView 已删除：84 天热力图与「已读完 N 本」
+    /// 并进 `ReadingStatsView`，换头像就地完成。统计因此只有两个出口——
+    /// 首页概览卡与阅读数据详情页，设置页不再插一层。
+    @State private var showPhotoPicker = false
+    @State private var isSavingAvatar = false
 
     /// 统一走 `appSettings()`：设置页必须写入阅读器读的那一条记录，
     /// 否则改了字体书里不会变（见 ModelContext.appSettings 的说明）。
@@ -95,6 +104,25 @@ struct SettingsView: View {
 
     private var isRegular: Bool { hSizeClass == .regular }
 
+    /// 选完照片后就地落盘：缩放与 JPEG 压缩在 `AvatarImageStore` 里做，
+    /// 这里只负责「保存中」的可见状态。原属 ProfileView 的 AvatarHeader。
+    private func handlePickedAvatar(_ image: UIImage) {
+        isSavingAvatar = true
+
+        Task {
+            guard let data = image.jpegData(compressionQuality: 0.9) else {
+                isSavingAvatar = false
+                return
+            }
+
+            await AvatarImageStore.shared.commit(data: data)
+
+            withAnimation(.easeInOut) {
+                isSavingAvatar = false
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if isRegular {
@@ -104,10 +132,12 @@ struct SettingsView: View {
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .sheet(isPresented: $showProfile) {
-            ProfileView(settings: appSettings)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
+        .fullScreenCover(isPresented: $showPhotoPicker) {
+            PhotoPickerView { image in
+                guard let image else { return }
+                handlePickedAvatar(image)
+            }
+            .ignoresSafeArea()
         }
         .onAppear(perform: handleOnAppear)
         .onChange(of: hSizeClass) { _, _ in
@@ -128,7 +158,8 @@ struct SettingsView: View {
                 // MARK: - 左侧一级菜单栏
                 SidebarView(
                     selectedRoute: $selectedRoute,
-                    showProfile: $showProfile,
+                    showPhotoPicker: $showPhotoPicker,
+                    isSavingAvatar: isSavingAvatar,
                     onSelect: { item in
                         select(item)
                     }
@@ -172,14 +203,22 @@ struct SettingsView: View {
 
     private var iPhoneSidebar: some View {
         List(selection: $selectedRoute) {
-            Section {
-                Button {
-                    showProfile = true
-                } label: {
-                    AccountRow()
-                }
-                .buttonStyle(.plain)
-            }
+            // 头像行已暂时隐藏（2026-12-26）。要恢复，取消下面整段注释即可：
+            // 整段 Section 一起注释——留一个空 Section 会渲染出一张空卡片。
+            // 卡片由 insetGrouped 的 Section 画，AccountRow 不自绘同色卡（避免卡中卡）；
+            // 不设 listRowInsets，沿用与 SettingsListRow 相同的默认行内边距，
+            // 头像左边缘与下方图标天然对齐。
+            //
+//            Section {
+//                Button {
+//                    triggerHaptic(.light)
+//                    showPhotoPicker = true
+//                } label: {
+//                    AccountRow(isSaving: isSavingAvatar)
+//                        .padding(.vertical, 6)
+//                }
+//                .buttonStyle(TactileCardStyle())
+//            }
 
             ForEach(SettingsGroup.allCases) { group in
                 Section(group.rawValue) {
@@ -191,7 +230,7 @@ struct SettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Setting")
+        .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.large)
         .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
 //        .toolbar {
@@ -300,14 +339,15 @@ struct SettingsView: View {
 // MARK: - 左侧一级菜单视图 (SidebarView)
 private struct SidebarView: View {
     @Binding var selectedRoute: SettingsRoute?
-    @Binding var showProfile: Bool
+    @Binding var showPhotoPicker: Bool
+    let isSavingAvatar: Bool
     let onSelect: (SettingsItem) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             // 顶部大标题栏
             HStack {
-                Text("Setting")
+                Text("Settings")
                     .font(.system(size: 28, weight: .bold, design: .serif))
                     .foregroundColor(.primary)
                 Spacer()
@@ -317,24 +357,44 @@ private struct SidebarView: View {
             .padding(.bottom, 12)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 16) {
-                    // 账户信息卡片
-                    Button {
-                        showProfile.toggle()
-                    } label: {
-                        AccountRow()
-                    }
-                    .buttonStyle(SidebarButtonStyle())
-                    .padding(.horizontal, 12)
+                // 分组之间原本靠卡片边界分隔；去掉卡片后只靠标题 + 间距，
+                // 所以从 16 放宽到 20，避免两组粘成一片。
+                VStack(spacing: 20) {
+                    // 头像行已暂时隐藏（2026-12-26）。要恢复，取消下面整段注释即可。
+                    // 内边距 16 是对齐算出来的：外层 12 + 16 = 28，与分组标题
+                    // 和分组行（外层 12 + 行 16 = 28）的左边缘同一条线。
+                    // 恢复时保留这张自绘卡片——侧栏分组已不再有卡片，
+                    // 头像行作为身份区单独一张卡正好与设置分组拉开层级。
+                    //
+//                    Button {
+//                        triggerHaptic(.light)
+//                        showPhotoPicker = true
+//                    } label: {
+//                        AccountRow(isSaving: isSavingAvatar)
+//                            .padding(.horizontal, 16)
+//                            .padding(.vertical, 14)
+//                            .background(
+//                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+//                                    .fill(Color(.secondarySystemGroupedBackground))
+//                            )
+//                            .contentShape(Rectangle())
+//                    }
+//                    .buttonStyle(TactileCardStyle())
+//                    .padding(.horizontal, 12)
 
-                    // 各个分组菜单
+                    // 各个分组菜单。
+                    // iPad 侧栏不再把分组包成圆角卡：行直接坐在侧栏背景上，
+                    // 选中高亮才是这一栏里唯一的圆角矩形。
+                    // 之前是「卡 14 → 高亮 10 → 徽章 6.3」三层，高亮距卡边只有 6pt，
+                    // 视觉上成了同心却没对齐的两层；而未选中行没有高亮，
+                    // 所以只在选中后出现。iPadOS 设置侧栏本身也不分组卡。
                     ForEach(SettingsGroup.allCases) { group in
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             Text(group.rawValue)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.secondary)
                                 .padding(.horizontal, 16)
-                            
+
                             VStack(spacing: 2) {
                                 ForEach(group.items) { item in
                                     SidebarRow(
@@ -345,11 +405,6 @@ private struct SidebarView: View {
                                     }
                                 }
                             }
-                            .padding(6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Color(.secondarySystemGroupedBackground))
-                            )
                         }
                         .padding(.horizontal, 12)
                     }
@@ -357,6 +412,36 @@ private struct SidebarView: View {
                 .padding(.bottom, 24)
             }
         }
+    }
+}
+
+// MARK: - 设置图标（iPad 侧栏与 iPhone 列表共用）
+
+/// 纯字形，不画底板。
+///
+/// 早先有墨色淡底 + 连续圆角方块，但一级菜单本来就坐在分组里，行上再套一层
+/// 方块会让选中行出现「高亮 pill → 图标方块」两层圆角矩形。现在只留 SF Symbol：
+/// 未选中 `.primary` 82%（浅色下是墨、深色下是纸白），选中切 App 强调色
+/// （`appTintColorHex` 经 `Tabs` 的 `.tint` 注入）。
+///
+/// 保留 `side` 的 28pt 方形占位：图标列的宽度由它决定，去掉它文字起始线会左移，
+/// iPad 侧栏与 iPhone 列表也就对不齐了。边长仍走 `@ScaledMetric`。
+private struct SettingsIcon: View {
+    let symbol: String
+    var isHighlighted: Bool = false
+
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 28
+
+    private var tint: Color { isHighlighted ? .accentColor : .primary }
+
+    var body: some View {
+        Image(systemName: symbol)
+            // 没有底板后字形要自己撑住视觉重量：0.5 → 0.6（28pt 下约 17pt）。
+            .font(.system(size: side * 0.6, weight: .semibold))
+            .foregroundStyle(tint.opacity(isHighlighted ? 1 : 0.82))
+            .minimumScaleFactor(0.6)
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
     }
 }
 
@@ -369,16 +454,7 @@ private struct SidebarRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                // 图标 Badge
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(item.iconColor.gradient)
-                        .frame(width: 28, height: 28)
-
-                    Image(systemName: item.icon)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
-                }
+                SettingsIcon(symbol: item.icon, isHighlighted: isSelected)
 
                 Text(item.label)
                     .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
@@ -386,17 +462,16 @@ private struct SidebarRow: View {
                     .lineLimit(1)
 
                 Spacer(minLength: 0)
-
-                if isSelected {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.accentColor)
-                }
             }
+            // 横向 16 是对齐算出来的：外层 12 + 16 = 28，与分组标题
+            // （外层 12 + 标题 16 = 28）同一条起始线。去掉分组卡后行内边距
+            // 直接决定这条线，所以从 10 改成 16。
             .padding(.vertical, 8)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 16)
             .background {
                 if isSelected {
+                    // 侧栏里唯一的圆角矩形。不再加 chevron：iPad 上选中是切换右侧
+                    // detail 列，不是 push，箭头会把语义说反。
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.accentColor.opacity(0.12))
                 }
@@ -411,19 +486,9 @@ private struct SidebarRow: View {
 private struct SettingsListRow: View {
     let item: SettingsItem
 
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 28
-
     var body: some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: iconSize * 0.25, style: .continuous)
-                .fill(item.iconColor.gradient)
-                .frame(width: iconSize, height: iconSize)
-                .overlay {
-                    Image(systemName: item.icon)
-                        .font(.system(size: iconSize * 0.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .minimumScaleFactor(0.6)
-                }
+            SettingsIcon(symbol: item.icon)
 
             Text(item.label)
                 .lineLimit(1)
@@ -481,76 +546,101 @@ private struct DetailEntranceModifier: ViewModifier {
     }
 }
 
-// MARK: - 按压效果 ButtonStyle
-private struct SidebarButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.9 : 1.0)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
-    }
-}
-
 // MARK: - Account Card
 struct AccountRow: View {
+    /// 头像落盘中。由 `SettingsView` 持有，两端共用同一个状态。
+    var isSaving: Bool = false
+
     @ObservedObject private var avatarStore = AvatarImageStore.shared
+
+    /// 头像边长跟随动态字体；两种状态共用同一个尺寸，切换时布局不跳。
+    @ScaledMetric(relativeTo: .body) private var avatarSide: CGFloat = 48
 
     var body: some View {
         HStack(spacing: 12) {
-            // 头像
-            ZStack {
-                if let img = avatarStore.avatarImage {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .clipShape(Circle())
-                        .frame(width: 48, height: 48)
-                } else {
-                    ZStack {
-                        Circle()
-                            .strokeBorder(
-                                AngularGradient(
-                                    colors: [.blue, .blue.opacity(0.2), .blue, .blue.opacity(0.1), .blue],
-                                    center: .center
-                                ),
-                                style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
-                            )
-                            .frame(width: 50, height: 50)
+            avatar
 
-                        Circle()
-                            .fill(Color(.tertiarySystemGroupedBackground))
-                            .frame(width: 44, height: 44)
-
-                        Image(systemName: "applelogo")
-                            .font(.system(size: 20))
-                            .foregroundColor(.primary)
-                    }
-                }
-            }
-
-            // 文字信息
+            // 字号用文本样式，随动态字体缩放；副标题允许两行，窄侧栏不再截断。
             VStack(alignment: .leading, spacing: 2) {
-                Text("Local account")
-                    .font(.system(size: 15, weight: .semibold))
+                Text("个人头像")
+                    .font(.system(.subheadline, weight: .semibold))
                     .foregroundColor(.primary)
 
-                Text("Press to access reading data")
-                    .font(.system(size: 12))
+                Text("仅存于本机，不会上传")
+                    .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 0)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.secondary)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("更换头像")
+    }
+
+    /// 先定尺寸再裁圆：`scaledToFill` 的内容会溢出自身 bounds，
+    /// 先 `clipShape` 再 `frame` 会让裁剪形状与最终尺寸对不上。
+    /// 深色下照片边缘与卡片同色，补一条极淡描边把轮廓收住。
+    @ViewBuilder
+    private var avatar: some View {
+        ZStack {
+            if let img = avatarStore.avatarImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.16))
+
+                Text(AvatarImageStore.placeholderInitial)
+                    .font(.system(size: avatarSide * 0.4, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.accentColor)
+                    .minimumScaleFactor(0.6)
+            }
+        }
+        .frame(width: avatarSide, height: avatarSide)
+        .clipShape(Circle())
+        .overlay(
+            Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .overlay(alignment: .bottomTrailing) { editBadge }
+        .accessibilityHidden(true)
+    }
+
+    /// 相机徽标：没有它，这一行看起来只是个静态头像。
+    private var editBadge: some View {
+        ZStack {
+            Circle()
+                .fill(.thickMaterial)
+
+            if isSaving {
+                ProgressView()
+                    .scaleEffect(0.55)
+                    .tint(Color.accentColor)
+            } else {
+                Image(systemName: "camera.fill")
+                    .font(.system(size: avatarSide * 0.19, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(width: avatarSide * 0.38, height: avatarSide * 0.38)
+        .overlay(
+            Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .offset(x: 2, y: 2)
+    }
+}
+
+// MARK: - 按压效果
+
+/// 触觉反馈卡片样式，模拟真实物理按压。
+/// 原在 `ProfileSheet.swift`，那一页删除后只剩设置页在用，随使用方收在这里。
+private struct TactileCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.9 : 1.0)
+            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }

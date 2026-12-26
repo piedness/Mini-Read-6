@@ -192,6 +192,9 @@ enum SettingsProfileSchema {
         field("appBackgroundGradientEndHex", \.appBackgroundGradientEndHex),
         field("appBackgroundImageSource", \.appBackgroundImageSource),
         field("maxImageCacheCount", \.maxImageCacheCount),
+
+        // 个性化 - 强迫症选项
+        field("tocPanelUsesSystemSheet", \.tocPanelUsesSystemSheet),
     ]
 
     /// 已下线的设置项。

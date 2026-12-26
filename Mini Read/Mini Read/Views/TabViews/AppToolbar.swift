@@ -138,7 +138,7 @@ struct AppToolbar: ToolbarContent {
 /// 首页右上角唯一的动作项：进入阅读数据详情页。
 ///
 /// 只画一个图表图标，不画头像——这一页回答的是「读得怎么样」，
-/// 头像属于设置里的账户页（`ProfileView`）。两个入口如果长得一样，
+/// 头像属于设置页顶部的头像行（`AccountRow`）。两个入口如果长得一样，
 /// 用户点进去之前就分不清自己要去哪。
 private struct ReadingStatsButton: View {
     let action: () -> Void

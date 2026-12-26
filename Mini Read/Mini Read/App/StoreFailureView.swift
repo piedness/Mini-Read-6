@@ -160,7 +160,7 @@ struct StoreFailureView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(history.enumerated()), id: \.offset) { _, item in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("第 \(item.attempt) 次尝试 · \(item.path == .current ? "当前版本 + 迁移计划" : "只读（V1，不迁移）")")
+                        Text("第 \(item.attempt) 次尝试 · \(item.path == .current ? "当前版本 + 迁移计划" : "只读（当前版本，不保存）")")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Text(item.diagnostics)
