@@ -215,10 +215,27 @@ struct ReleaseDetailView: View {
     private var compareURL: URL? {
         guard let notes = release.notes else { return nil }
         for line in notes.components(separatedBy: .newlines) where Self.isFullChangelogLine(line) {
-            guard let range = line.range(of: "https://") else { continue }
-            let candidate = String(line[range.lowerBound...])
+            if let url = Self.linkURL(in: line) { return url }
+        }
+        return nil
+    }
+
+    /// 从一行里取出链接。Atom 转出来的正文是 Markdown 链接 `[文本](url)`，
+    /// API 正文则是裸链接；两种都要认，且不能把 `)` 带进 URL。
+    private static func linkURL(in line: String) -> URL? {
+        if let open = line.range(of: "](") {
+            let rest = line[open.upperBound...]
+            if let close = rest.firstIndex(of: ")") {
+                let candidate = String(rest[..<close])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let url = URL(string: candidate) { return url }
+            }
+        }
+        if let range = line.range(of: "https://") {
+            let raw = String(line[range.lowerBound...])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let url = URL(string: candidate) { return url }
+                .trimmingCharacters(in: CharacterSet(charactersIn: ")>"))
+            if let url = URL(string: raw) { return url }
         }
         return nil
     }

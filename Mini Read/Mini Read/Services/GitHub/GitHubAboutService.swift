@@ -2,19 +2,23 @@
 //  GitHubAboutService.swift
 //  Mini Read
 //
-//  「关于」页的全部线上数据来源（GitHub REST API）。
+//  「关于」页的全部线上数据来源（GitHub Atom / 网页 302 / REST API 兜底）。
 //
 //  ## 为什么要有这一层
-//  「关于」页的每一项都是会漂移的事实：版本号、更新日志、许可证、依赖清单。
-//  写死在代码里，发一次版本就得手动改一次，很快就会对不上。所以这里把
-//  GitHub 当成唯一事实来源，App 只负责展示。
+//  「关于」页会漂移的事实只有两件：版本号与更新日志。它们来自 GitHub 仓库
+//  （`releases.atom` 为主，失败时回退 REST API），App 只负责展示。
+//  许可证与第三方组件清单是静态的，见 `开源许可.swift`。
 //
 //  ## 四条硬约束
 //  1. **不阻塞 UI**：全部 async；页面先用磁盘缓存铺满首屏，再后台对齐。
-//  2. **不浪费配额**：未登录时 GitHub 只给 60 次/小时（同一出口 IP 共享，
+//  2. **不浪费配额**：未登录时 GitHub REST API 只给 60 次/小时（同一出口 IP 共享，
 //     很容易被邻居用光）。因此：
-//     - 结果落盘，15 分钟内不再请求（`cacheLifetime`）；
-//     - 请求带 `If-None-Match`，304 响应**不计入**配额；
+//     - 「检查更新」走非 API 通道：`releases.atom` → `/releases/latest` 的 302
+//       → REST API 兜底，三条路互为备份；前两条不占 API 配额，也不拉整份快照；
+//     - 页面快照的发布列表同样以 `releases.atom` 为主，API 只在 Atom 失败时兜底；
+//     - 检查结果落盘并设冷却（`updateCheckCooldown`），冷却期内重复点击直接复用；
+//     - 页面快照结果落盘，15 分钟内不再请求（`cacheLifetime`）；
+//     - API 回退请求带 `If-None-Match`，304 响应**不计入**配额；
 //     - 同一时刻的多次刷新在 ViewModel 侧合并成一次。
 //  3. **不崩**：所有响应字段按「可能缺失」解码，缺字段只让对应行消失，
 //     不让整页解析失败。仓库改名、字段调整都不会白屏。
@@ -27,6 +31,7 @@
 //
 
 import Foundation
+import SWXMLHash
 
 // MARK: - 端点
 
@@ -43,90 +48,16 @@ enum GitHubAboutEndpoint {
     static let webReleases = URL(string: "\(webRoot)/releases")!
     static let webNewIssue = URL(string: "\(webRoot)/issues/new/choose")!
 
-    // 接口地址
-    static let apiRepository = URL(string: apiRoot)!
+    /// 发布页的 Atom 订阅源。走网页通道，不占 REST API 的 60 次/小时配额。
+    static let webReleasesAtom = URL(string: "\(webRoot)/releases.atom")!
+    /// 302 跳转到最新正式版的 tag 页（`/releases/tag/<tag>`），同样不占 API 配额。
+    static let webLatestRelease = URL(string: "\(webRoot)/releases/latest")!
+
+    // 接口地址（仅在 Atom 失败时兜底用）
     static let apiReleases = URL(string: "\(apiRoot)/releases?per_page=30")!
-
-    /// 依赖清单在仓库里的候选路径（第一个命中即用）。
-    ///
-    /// 之所以要候选而不是写死一条：仓库根目录下还有一层与工程同名的文件夹，
-    /// 工程曾经在根目录与子目录之间挪过。多列一条的成本是一行字符串，
-    /// 换来的是工程目录结构微调后这一页不会直接空白。
-    static let dependencyManifestPaths = [
-        "Mini Read/Mini Read.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
-        "Mini Read.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-    ]
-
-    static func apiContents(_ path: String) -> URL {
-        var components = URLComponents(string: "\(apiRoot)/contents")!
-        components.path += "/" + path
-        return components.url!
-    }
 }
 
 // MARK: - 模型
-
-/// 仓库概要。只取「关于」页真正会展示的字段。
-struct GitHubRepoSummary: Codable, Sendable, Hashable {
-    var fullName: String
-    var description: String?
-    var htmlURL: URL
-    var stargazersCount: Int
-    var forksCount: Int
-    var pushedAt: Date?
-    var license: License?
-
-    struct License: Codable, Sendable, Hashable {
-        var name: String?
-        var spdxId: String?
-
-        enum CodingKeys: String, CodingKey {
-            case name
-            case spdxId = "spdx_id"
-        }
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case description, license
-        case fullName = "full_name"
-        case htmlURL = "html_url"
-        case stargazersCount = "stargazers_count"
-        case forksCount = "forks_count"
-        case pushedAt = "pushed_at"
-    }
-
-    init(
-        fullName: String,
-        description: String? = nil,
-        htmlURL: URL,
-        stargazersCount: Int = 0,
-        forksCount: Int = 0,
-        pushedAt: Date? = nil,
-        license: License? = nil
-    ) {
-        self.fullName = fullName
-        self.description = description
-        self.htmlURL = htmlURL
-        self.stargazersCount = stargazersCount
-        self.forksCount = forksCount
-        self.pushedAt = pushedAt
-        self.license = license
-    }
-
-    /// 缺字段一律退化：GitHub 调整响应格式时，这一页最多少显示几行，不会整体失败。
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        fullName = try container.decodeIfPresent(String.self, forKey: .fullName)
-            ?? "\(GitHubAboutEndpoint.owner)/\(GitHubAboutEndpoint.repository)"
-        description = try container.decodeIfPresent(String.self, forKey: .description)
-        htmlURL = try container.decodeIfPresent(URL.self, forKey: .htmlURL)
-            ?? GitHubAboutEndpoint.webRepository
-        stargazersCount = try container.decodeIfPresent(Int.self, forKey: .stargazersCount) ?? 0
-        forksCount = try container.decodeIfPresent(Int.self, forKey: .forksCount) ?? 0
-        pushedAt = try container.decodeIfPresent(Date.self, forKey: .pushedAt)
-        license = try container.decodeIfPresent(License.self, forKey: .license)
-    }
-}
 
 /// 一条发布记录。
 struct GitHubRelease: Codable, Sendable, Identifiable, Hashable {
@@ -213,9 +144,43 @@ struct GitHubRelease: Codable, Sendable, Identifiable, Hashable {
     }
 }
 
+/// 「检查更新」的结果。只带判断版本与弹窗所需的最小字段。
+///
+/// 与 `GitHubRelease` 分开：更新检查走 Atom / 302 通道时拿不到完整的发布说明，
+/// 不需要为了一个版本号去拉整份 release 列表（也就不会消耗 API 配额）。
+nonisolated struct LatestReleaseInfo: Codable, Sendable, Hashable {
+    /// 这次结果来自哪条通道，便于排查与日志。
+    enum Source: String, Codable, Sendable {
+        case atom       // releases.atom，不占 API 配额
+        case redirect   // /releases/latest 的 302，不占 API 配额
+        case api        // REST API 兜底，占配额
+    }
+
+    var tagName: String
+    var publishedAt: Date?
+    var htmlURL: URL
+    var source: Source
+
+    /// `v1.0.6` → `1.0.6`。GitHub 的 tag 带前缀，界面上不该出现那个 `v`。
+    var displayVersion: String {
+        var text = tagName
+        if text.hasPrefix("v") || text.hasPrefix("V") { text.removeFirst() }
+        return text.isEmpty ? "—" : text
+    }
+
+    var dateText: String? {
+        publishedAt?.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// 落盘的检查更新结果 + 检查时间（冷却判断用）。
+nonisolated struct LatestReleaseCheck: Codable, Sendable {
+    var info: LatestReleaseInfo
+    var checkedAt: Date
+}
+
 /// 一次成功同步的完整快照。落盘的就是它。
 struct AboutSnapshot: Codable, Sendable {
-    var repo: GitHubRepoSummary
     var releases: [GitHubRelease]
     var fetchedAt: Date
 
@@ -225,49 +190,10 @@ struct AboutSnapshot: Codable, Sendable {
     }
 }
 
-/// 磁盘缓存文件：快照 + 两个端点的 ETag。
+/// 磁盘缓存文件：快照 + releases 端点的 ETag（Atom 回退到 API 时用）。
 struct AboutCacheFile: Codable, Sendable {
     var snapshot: AboutSnapshot
-    var repoETag: String?
     var releasesETag: String?
-}
-
-/// 许可证正文。
-struct LicenseDocument: Sendable, Hashable {
-    var name: String?
-    var spdx: String?
-    var body: String
-    var htmlURL: URL?
-
-    var displayName: String {
-        if let name, !name.isEmpty { return name }
-        if let spdx, !spdx.isEmpty { return spdx }
-        return "许可证"
-    }
-}
-
-/// 一条第三方依赖。来自仓库里的 `Package.resolved`。
-struct ThirdPartyPackage: Sendable, Hashable, Identifiable {
-    var identity: String
-    var name: String
-    var version: String?
-    var revision: String?
-    var location: URL
-
-    var id: String { identity }
-
-    /// 从仓库地址里取出 `owner/repo`，用来请求它的许可证。
-    var slug: (owner: String, repo: String)? {
-        let parts = location.path.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return nil }
-        return (parts[0], parts[1].replacingOccurrences(of: ".git", with: ""))
-    }
-
-    var versionText: String? {
-        if let version, !version.isEmpty { return version }
-        guard let revision, revision.count >= 7 else { return nil }
-        return String(revision.prefix(7))
-    }
 }
 
 /// 本机 App 版本，以及和 GitHub tag 的比较。
@@ -289,14 +215,20 @@ struct AppVersionInfo: Sendable, Hashable {
 
     /// 本机版本是否低于某个 tag。按数字段逐位比较，`1.0` 与 `1.0.0` 视为相同。
     func isOlder(than tag: String) -> Bool {
-        let lhs = Self.numericComponents(shortVersion)
-        let rhs = Self.numericComponents(tag)
-        guard !rhs.isEmpty else { return false }
+        Self.isVersion(shortVersion, olderThan: tag)
+    }
 
-        for index in 0..<max(lhs.count, rhs.count) {
-            let left = index < lhs.count ? lhs[index] : 0
-            let right = index < rhs.count ? rhs[index] : 0
-            if left != right { return left < right }
+    /// 两个版本串谁更旧。`rhs` 解析不出数字时视为不可比较，返回 `false`。
+    /// 用来在「检查更新的结果」与「快照里的最新发布」之间取较新者。
+    static func isVersion(_ lhs: String, olderThan rhs: String) -> Bool {
+        let left = numericComponents(lhs)
+        let right = numericComponents(rhs)
+        guard !right.isEmpty else { return false }
+
+        for index in 0..<max(left.count, right.count) {
+            let leftPart = index < left.count ? left[index] : 0
+            let rightPart = index < right.count ? right[index] : 0
+            if leftPart != rightPart { return leftPart < rightPart }
         }
         return false
     }
@@ -399,15 +331,22 @@ actor AboutCacheStore {
     static let shared = AboutCacheStore()
 
     private let fileURL: URL
+    private let latestCheckURL: URL
     private var memory: AboutCacheFile?
     private var didLoadFromDisk = false
+    private var latestMemory: LatestReleaseCheck?
+    private var didLoadLatestFromDisk = false
 
-    init(fileName: String = "github-about.json") {
+    init(
+        fileName: String = "github-about.json",
+        latestCheckFileName: String = "latest-release-check.json"
+    ) {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let directory = base.appending(path: "About", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         fileURL = directory.appending(path: fileName)
+        latestCheckURL = directory.appending(path: latestCheckFileName)
     }
 
     func load() -> AboutCacheFile? {
@@ -431,10 +370,37 @@ actor AboutCacheStore {
         try? data.write(to: fileURL, options: .atomic)
     }
 
+    // MARK: 检查更新的落盘缓存
+
+    /// 与整页快照分文件存放：检查更新不依赖快照是否拉取成功，反之亦然。
+    func loadLatestCheck() -> LatestReleaseCheck? {
+        if didLoadLatestFromDisk { return latestMemory }
+        didLoadLatestFromDisk = true
+
+        guard let data = try? Data(contentsOf: latestCheckURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        latestMemory = try? decoder.decode(LatestReleaseCheck.self, from: data)
+        return latestMemory
+    }
+
+    func saveLatestCheck(_ check: LatestReleaseCheck) {
+        latestMemory = check
+        didLoadLatestFromDisk = true
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(check) else { return }
+        try? data.write(to: latestCheckURL, options: .atomic)
+    }
+
     func clear() {
         memory = nil
         didLoadFromDisk = true
+        latestMemory = nil
+        didLoadLatestFromDisk = true
         try? FileManager.default.removeItem(at: fileURL)
+        try? FileManager.default.removeItem(at: latestCheckURL)
     }
 }
 
@@ -473,8 +439,10 @@ struct GitHubAboutService: Sendable {
 
     /// 取一份快照。
     ///
-    /// - Parameter forceRefresh: 用户主动刷新时传 `true`，跳过有效期直接对齐；
-    ///   ETag 仍然会带上，内容没变时只花一次 304（不占配额）。
+    /// 数据来源：发布列表以 Atom 订阅源为主（不占 API 配额），失败时才回退 REST API。
+    /// 仓库概要与许可证徽标已改为静态清单（见 `AppLicenseCatalog`），这里不再请求 repo 端点。
+    ///
+    /// - Parameter forceRefresh: 用户主动刷新时传 `true`，跳过有效期直接对齐。
     func loadSnapshot(forceRefresh: Bool) async throws -> AboutSnapshot {
         let cachedFile = await cache.load()
 
@@ -484,82 +452,176 @@ struct GitHubAboutService: Sendable {
             return cachedFile.snapshot
         }
 
-        async let repoTask = fetchRepository(etag: cachedFile?.repoETag)
-        async let releasesTask = fetchReleases(etag: cachedFile?.releasesETag)
-
-        // 仓库信息是这一页的骨架，拿不到就当作整体失败（由 UI 决定显示缓存还是错误）。
-        let repoOutcome = try await repoTask
-        // 发布列表是锦上添花：它挂了就沿用上次的，不连累整页。
-        let releasesOutcome = try? await releasesTask
-
-        let repo: GitHubRepoSummary
-        var repoETag = cachedFile?.repoETag
-        switch repoOutcome {
-        case .fresh(let value, let etag):
-            repo = value
-            repoETag = etag
-        case .notModified:
-            guard let cached = cachedFile?.snapshot.repo else { throw GitHubAboutError.malformed }
-            repo = cached
-        }
-
-        var releases = cachedFile?.snapshot.releases ?? []
+        let cachedReleases = cachedFile?.snapshot.releases ?? []
+        var releases: [GitHubRelease]
         var releasesETag = cachedFile?.releasesETag
-        if case .fresh(let value, let etag)? = releasesOutcome {
-            releases = value
-            releasesETag = etag
+
+        do {
+            // 主通道：Atom，不占 API 配额。
+            releases = try await fetchReleasesFromAtom()
+        } catch {
+            let atomError = GitHubAboutError.map(error)
+            if case .cancelled = atomError { throw atomError }
+
+            // 回退通道：REST API（唯一消耗配额的分支，带 ETag 条件请求）。
+            do {
+                switch try await fetchReleases(etag: cachedFile?.releasesETag) {
+                case .fresh(let fresh, let etag):
+                    releases = fresh
+                    releasesETag = etag
+                case .notModified:
+                    releases = cachedReleases
+                }
+            } catch {
+                let apiError = GitHubAboutError.map(error)
+                if case .cancelled = apiError { throw apiError }
+                // API 的限流错误带恢复时间，信息最明确，优先展示；否则展示 Atom 的错误。
+                if case .rateLimited = apiError { throw apiError }
+                throw atomError
+            }
         }
 
-        let snapshot = AboutSnapshot(repo: repo, releases: releases, fetchedAt: .now)
-        await cache.save(
-            AboutCacheFile(snapshot: snapshot, repoETag: repoETag, releasesETag: releasesETag)
-        )
+        let snapshot = AboutSnapshot(releases: releases, fetchedAt: .now)
+        await cache.save(AboutCacheFile(snapshot: snapshot, releasesETag: releasesETag))
         return snapshot
     }
 
-    // MARK: 许可证
+    // MARK: 检查更新
 
-    /// 取某个仓库的许可证全文。`/license` 一次返回「名称 + SPDX + 正文」。
-    func fetchLicense(owner: String, repository: String) async throws -> LicenseDocument {
-        guard let url = URL(string: "https://api.github.com/repos/\(owner)/\(repository)/license") else {
-            throw GitHubAboutError.malformed
-        }
-        guard case .ok(let data, _) = try await data(for: url, etag: nil) else {
-            throw GitHubAboutError.malformed
+    /// 「检查更新」结果的缓存有效期（冷却时间）：这段时间内重复点击直接复用上次结果，
+    /// 不再发请求。连点、误触都不会打网络；过了冷却再点才会重新对齐。
+    nonisolated static let updateCheckCooldown: TimeInterval = 5 * 60
+
+    /// 只读磁盘缓存里的上次检查结果，不发请求。用于页面打开时先把「可更新至 x」铺上。
+    func cachedLatestRelease() async -> LatestReleaseInfo? {
+        await cache.loadLatestCheck()?.info
+    }
+
+    /// 取最新发布版本。走非 API 通道，按 Atom → 302 → REST API 的顺序互为备份。
+    ///
+    /// - Parameter maxAge: 结果的最大可用时长，默认冷却时间。冷却期内直接返回缓存。
+    func latestRelease(maxAge: TimeInterval = GitHubAboutService.updateCheckCooldown) async throws -> LatestReleaseInfo {
+        if maxAge > 0,
+           let cached = await cache.loadLatestCheck(),
+           Date.now.timeIntervalSince(cached.checkedAt) < maxAge {
+            return cached.info
         }
 
-        let payload = try Self.decode(LicensePayload.self, from: data)
-        guard let body = payload.decodedBody else { throw GitHubAboutError.malformed }
-        return LicenseDocument(
-            name: payload.license?.name,
-            spdx: payload.license?.spdxId,
-            body: body,
-            htmlURL: payload.htmlURL
+        let info = try await fetchLatestReleaseFromSources()
+        await cache.saveLatestCheck(LatestReleaseCheck(info: info, checkedAt: .now))
+        return info
+    }
+
+    /// 三条通道依次尝试：
+    /// 1. `releases.atom` —— 网页订阅源，带 tag 与发布时间，不占 API 配额；
+    /// 2. `/releases/latest` 的 302 —— 只取 Location 里的 tag，不占 API 配额；
+    /// 3. REST API 的 releases 列表 —— 占 1 次配额，前两条都走不通时才用。
+    /// 三条都失败时，优先抛出 API 的限流错误（带恢复时间，信息最明确）。
+    private func fetchLatestReleaseFromSources() async throws -> LatestReleaseInfo {
+        var lastError: GitHubAboutError = .unknown
+
+        do {
+            return try await fetchLatestReleaseFromAtom()
+        } catch {
+            let mapped = GitHubAboutError.map(error)
+            if case .cancelled = mapped { throw mapped }
+            lastError = mapped
+        }
+
+        do {
+            return try await fetchLatestReleaseFromRedirect()
+        } catch {
+            let mapped = GitHubAboutError.map(error)
+            if case .cancelled = mapped { throw mapped }
+            lastError = mapped
+        }
+
+        do {
+            return try await fetchLatestReleaseFromAPI()
+        } catch {
+            let mapped = GitHubAboutError.map(error)
+            if case .cancelled = mapped { throw mapped }
+            if case .rateLimited = mapped { throw mapped }
+            lastError = mapped
+        }
+
+        throw lastError
+    }
+
+    /// 通道 1：Atom 订阅源。条目按时间倒序，优先取第一条非预发布（tag 带 `-` 视为预发布）。
+    private func fetchLatestReleaseFromAtom() async throws -> LatestReleaseInfo {
+        let (data, http) = try await webData(
+            for: GitHubAboutEndpoint.webReleasesAtom,
+            accept: "application/atom+xml"
+        )
+        try Self.validateWebStatus(http)
+
+        let entries = try Self.parseAtomFeed(data)
+        guard let entry = entries.first(where: { !$0.looksLikePrerelease }) ?? entries.first else {
+            throw GitHubAboutError.notFound
+        }
+        return LatestReleaseInfo(
+            tagName: entry.tagName,
+            publishedAt: entry.updated,
+            htmlURL: entry.htmlURL ?? GitHubAboutEndpoint.webReleases,
+            source: .atom
         )
     }
 
-    // MARK: 依赖清单
+    /// 通道 2：`/releases/latest` 的 302。不跟随跳转，只读 Location 里的 tag。
+    private func fetchLatestReleaseFromRedirect() async throws -> LatestReleaseInfo {
+        var request = URLRequest(
+            url: GitHubAboutEndpoint.webLatestRelease,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 20
+        )
+        request.httpMethod = "GET"
+        request.setValue("text/html", forHTTPHeaderField: "Accept")
+        request.setValue("MiniRead-About/1.0", forHTTPHeaderField: "User-Agent")
 
-    /// 从仓库里的 `Package.resolved` 读出依赖列表。
-    ///
-    /// 为什么不写死在代码里：依赖会升级，写死的版本号迟早变成谎话。
-    /// 仓库里这份文件是 Xcode 自动维护的，天然与工程一致。
-    func fetchDependencies() async throws -> [ThirdPartyPackage] {
-        var lastError: GitHubAboutError = .notFound
+        let recorder = RedirectRecorder()
+        let (_, response) = try await session.data(for: request, delegate: recorder)
+        guard let http = response as? HTTPURLResponse else { throw GitHubAboutError.network }
 
-        for path in GitHubAboutEndpoint.dependencyManifestPaths {
-            do {
-                let raw = try await fetchRaw(GitHubAboutEndpoint.apiContents(path))
-                guard let data = raw.data(using: .utf8) else { throw GitHubAboutError.malformed }
-                let manifest = try Self.decode(PackageResolvedFile.self, from: data)
-                return manifest.packages
-            } catch let error as GitHubAboutError {
-                lastError = error
-                if case .notFound = error { continue }
-                throw error
+        if (200..<400).contains(http.statusCode) {
+            guard let target = recorder.redirectURL ?? http.url,
+                  let tag = Self.releaseTag(fromReleasePageURL: target) else {
+                throw GitHubAboutError.malformed
             }
+            return LatestReleaseInfo(
+                tagName: tag,
+                publishedAt: nil,
+                htmlURL: target,
+                source: .redirect
+            )
         }
-        throw lastError
+        switch http.statusCode {
+        case 404:
+            throw GitHubAboutError.notFound
+        case 403, 429:
+            if let limit = Self.rateLimitError(from: http) { throw limit }
+            throw GitHubAboutError.server(status: http.statusCode)
+        default:
+            throw GitHubAboutError.server(status: http.statusCode)
+        }
+    }
+
+    /// 通道 3：REST API 兜底。只打 releases 一个端点，不碰 repo 信息。
+    private func fetchLatestReleaseFromAPI() async throws -> LatestReleaseInfo {
+        switch try await fetchReleases(etag: nil) {
+        case .fresh(let releases, _):
+            let latest = releases.first { !$0.draft && !$0.prerelease }
+                ?? releases.first { !$0.draft }
+            guard let latest else { throw GitHubAboutError.notFound }
+            return LatestReleaseInfo(
+                tagName: latest.tagName,
+                publishedAt: latest.publishedAt ?? latest.createdAt,
+                htmlURL: latest.htmlURL,
+                source: .api
+            )
+        case .notModified:
+            throw GitHubAboutError.malformed
+        }
     }
 
     // MARK: - 私有：单端点
@@ -574,15 +636,6 @@ struct GitHubAboutService: Sendable {
         case notModified
     }
 
-    private func fetchRepository(etag: String?) async throws -> FetchOutcome<GitHubRepoSummary> {
-        switch try await data(for: GitHubAboutEndpoint.apiRepository, etag: etag) {
-        case .ok(let data, let newETag):
-            return .fresh(try Self.decode(GitHubRepoSummary.self, from: data), etag: newETag)
-        case .notModified:
-            return .notModified
-        }
-    }
-
     private func fetchReleases(etag: String?) async throws -> FetchOutcome<[GitHubRelease]> {
         switch try await data(for: GitHubAboutEndpoint.apiReleases, etag: etag) {
         case .ok(let data, let newETag):
@@ -591,17 +644,6 @@ struct GitHubAboutService: Sendable {
         case .notModified:
             return .notModified
         }
-    }
-
-    /// 取一个纯文本端点（目前只有 Package.resolved）。
-    ///
-    /// 用 `application/vnd.github.raw` 直接要原文，省掉「base64 解码」这一步，
-    /// 也省掉一层可能出错的 JSON 包装。
-    private func fetchRaw(_ url: URL) async throws -> String {
-        guard case .ok(let data, _) = try await data(for: url, etag: nil, accept: "application/vnd.github.raw")
-        else { throw GitHubAboutError.malformed }
-        guard let text = String(data: data, encoding: .utf8) else { throw GitHubAboutError.malformed }
-        return text
     }
 
     // MARK: - 私有：HTTP
@@ -659,6 +701,136 @@ struct GitHubAboutService: Sendable {
         return .rateLimited(resetAt: resetAt)
     }
 
+    /// 网页端点（github.com，不走 API 配额）的 GET。不带 API 版本头，也不带令牌。
+    private func webData(for url: URL, accept: String) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await performWebRequest(url: url, accept: accept)
+        } catch let error as URLError where error.isRetryable {
+            try? await Task.sleep(for: .milliseconds(600))
+            return try await performWebRequest(url: url, accept: accept)
+        }
+    }
+
+    private func performWebRequest(url: URL, accept: String) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue("MiniRead-About/1.0", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw GitHubAboutError.network }
+        return (data, http)
+    }
+
+    private static func validateWebStatus(_ http: HTTPURLResponse) throws {
+        switch http.statusCode {
+        case 200..<300:
+            return
+        case 403, 429:
+            if let limit = rateLimitError(from: http) { throw limit }
+            throw GitHubAboutError.server(status: http.statusCode)
+        case 404:
+            throw GitHubAboutError.notFound
+        default:
+            throw GitHubAboutError.server(status: http.statusCode)
+        }
+    }
+
+    // MARK: - 私有：Atom 解析
+
+    /// 从 Atom 订阅源构造完整的发布列表（不占 API 配额）。
+    /// Atom 只给最近 10 条发布，足够「更新日志」展示；更早的记录去 GitHub 发布页看。
+    private func fetchReleasesFromAtom() async throws -> [GitHubRelease] {
+        let (data, http) = try await webData(
+            for: GitHubAboutEndpoint.webReleasesAtom,
+            accept: "application/atom+xml"
+        )
+        try Self.validateWebStatus(http)
+
+        let entries = try Self.parseAtomFeed(data)
+        guard !entries.isEmpty else { throw GitHubAboutError.notFound }
+
+        return entries.map { entry in
+            GitHubRelease(
+                id: Self.stableID(for: entry.tagName),
+                tagName: entry.tagName,
+                name: entry.title,
+                body: entry.content.flatMap { HTMLMarkdown.convert($0) },
+                publishedAt: entry.updated,
+                createdAt: entry.updated,
+                htmlURL: entry.htmlURL ?? GitHubAboutEndpoint.webReleases,
+                prerelease: entry.looksLikePrerelease,
+                draft: false
+            )
+        }
+    }
+
+    /// Atom 条目没有数字 id。用 tag 算一个稳定的 FNV-1a 值当 `Identifiable` 的 id，
+    /// 同一 tag 每次启动都得到同一个值，列表刷新时身份不漂移。
+    private static func stableID(for tag: String) -> Int {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in tag.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return Int(truncatingIfNeeded: hash)
+    }
+
+    private struct AtomEntry {
+        var tagName: String
+        var title: String?
+        var updated: Date?
+        var htmlURL: URL?
+        /// `<content type="html">` 的正文（已解码成 HTML 字符串），转成 Markdown 后给发布详情用。
+        var content: String?
+
+        /// tag 带 `-`（如 `v1.1.0-beta.1`）视为预发布，更新检查与列表优先跳过它。
+        var looksLikePrerelease: Bool { tagName.contains("-") }
+    }
+
+    /// 解析 `releases.atom`：tag、标题、更新时间、链接与 HTML 正文。
+    private static func parseAtomFeed(_ data: Data) throws -> [AtomEntry] {
+        let root = XMLHash.parse(data)
+        guard root["feed"].element != nil else { throw GitHubAboutError.malformed }
+
+        return root["feed"]["entry"].all.compactMap { entry in
+            let links = entry["link"].all
+            let alternate = links.first { $0.element?.attribute(by: "rel")?.text == "alternate" }
+                ?? links.first
+            guard let href = alternate?.element?.attribute(by: "href")?.text,
+                  let tag = releaseTag(fromReleasePageURLString: href) else { return nil }
+            let updatedText = entry["updated"].element?.text ?? entry["published"].element?.text
+            let title = entry["title"].element?.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = entry["content"].element?.text
+            return AtomEntry(
+                tagName: tag,
+                title: (title?.isEmpty ?? true) ? nil : title,
+                updated: updatedText.flatMap { parseISO8601($0) },
+                htmlURL: URL(string: href),
+                content: content
+            )
+        }
+    }
+
+    private static func releaseTag(fromReleasePageURL url: URL) -> String? {
+        releaseTag(fromReleasePageURLString: url.absoluteString)
+    }
+
+    /// 从 `…/releases/tag/<tag>` 取出 tag（保留 tag 内的斜杠，做百分号解码）。
+    private static func releaseTag(fromReleasePageURLString href: String) -> String? {
+        guard let range = href.range(of: "/releases/tag/") else { return nil }
+        var raw = String(href[range.upperBound...])
+        if let cut = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            raw = String(raw[..<cut])
+        }
+        let decoded = raw.removingPercentEncoding ?? raw
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    private static func parseISO8601(_ raw: String) -> Date? {
+        iso8601WithFractional.date(from: raw) ?? iso8601.date(from: raw)
+    }
+
     // MARK: - 私有：解码
 
     private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
@@ -667,7 +839,7 @@ struct GitHubAboutService: Sendable {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
-            if let date = iso8601WithFractional.date(from: raw) ?? iso8601.date(from: raw) {
+            if let date = parseISO8601(raw) {
                 return date
             }
             throw DecodingError.dataCorruptedError(
@@ -698,66 +870,31 @@ struct GitHubAboutService: Sendable {
     }()
 }
 
-// MARK: - 接口响应
+// MARK: - 302 截获
 
-private struct LicensePayload: Decodable {
-    struct Meta: Decodable {
-        var name: String?
-        var spdxId: String?
+/// 截获 `/releases/latest` 的跳转目标：不让 URLSession 自动跟过去，
+/// 只读 `Location` 里的 tag。回调在后台线程，用锁保护捕获到的地址。
+private nonisolated final class RedirectRecorder: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var target: URL?
 
-        enum CodingKeys: String, CodingKey {
-            case name
-            case spdxId = "spdx_id"
-        }
+    var redirectURL: URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        return target
     }
 
-    var license: Meta?
-    var content: String?
-    var encoding: String?
-    var htmlURL: URL?
-
-    enum CodingKeys: String, CodingKey {
-        case license, content, encoding
-        case htmlURL = "html_url"
-    }
-
-    var decodedBody: String? {
-        guard let content else { return nil }
-        if encoding == "base64",
-           let data = Data(base64Encoded: content, options: .ignoreUnknownCharacters) {
-            return String(data: data, encoding: .utf8)
-        }
-        return content
-    }
-}
-
-/// `Package.resolved` 的结构（Xcode 14+ 的 v2/v3 格式）。
-private struct PackageResolvedFile: Decodable {
-    struct Pin: Decodable {
-        struct State: Decodable {
-            var version: String?
-            var revision: String?
-        }
-
-        var identity: String
-        var location: String?
-        var state: State?
-    }
-
-    var pins: [Pin]
-
-    var packages: [ThirdPartyPackage] {
-        pins.compactMap { pin in
-            guard let location = pin.location, let url = URL(string: location) else { return nil }
-            let name = url.lastPathComponent.replacingOccurrences(of: ".git", with: "")
-            return ThirdPartyPackage(
-                identity: pin.identity,
-                name: name.isEmpty ? pin.identity : name,
-                version: pin.state?.version,
-                revision: pin.state?.revision,
-                location: url
-            )
-        }
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        target = request.url
+        lock.unlock()
+        completionHandler(nil)
     }
 }
 

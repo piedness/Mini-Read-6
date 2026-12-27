@@ -11,6 +11,9 @@
 //  3. 刷新失败不清空已有内容——断网时用户看到的应该是「上次同步的内容 + 一句说明」，
 //     而不是一片空白。
 //
+//  「检查更新」与整页快照分开：它只调 `GitHubAboutService.latestRelease()`，
+//  走 Atom / 302 非 API 通道（API 仅兜底），不拉整份快照，也不消耗配额。
+//
 
 import Foundation
 internal import Combine
@@ -18,7 +21,7 @@ internal import Combine
 /// 「检查更新」的结果。视图只关心这三种。
 enum UpdateCheckOutcome: Sendable {
     case upToDate(latest: String)
-    case updateAvailable(GitHubRelease)
+    case updateAvailable(LatestReleaseInfo)
     case failed(String)
 }
 
@@ -26,6 +29,8 @@ enum UpdateCheckOutcome: Sendable {
 final class AboutViewModel: ObservableObject {
 
     @Published private(set) var snapshot: AboutSnapshot?
+    /// 最近一次「检查更新」的结果（来自非 API 通道，独立于快照）。
+    @Published private(set) var latestUpdate: LatestReleaseInfo?
     @Published private(set) var isRefreshing = false
     @Published private(set) var error: GitHubAboutError?
 
@@ -43,18 +48,31 @@ final class AboutViewModel: ObservableObject {
 
     var latestRelease: GitHubRelease? { snapshot?.latestRelease }
 
-    var releaseCount: Int { snapshot?.releases.count ?? 0 }
-
-    /// 本机版本是否落后于 GitHub 最新发布。
-    var updateAvailable: Bool {
-        guard let tag = latestRelease?.tagName else { return false }
-        return installedVersion.isOlder(than: tag)
+    /// 已知的最新版本 tag：在「检查更新结果」与「快照里的最新发布」之间取较新者，
+    /// 避免旧的检查缓存盖过刚同步到的快照。
+    private var newestKnownTag: String? {
+        switch (latestUpdate?.tagName, snapshot?.latestRelease?.tagName) {
+        case let (update?, snapshot?):
+            return AppVersionInfo.isVersion(update, olderThan: snapshot) ? snapshot : update
+        case let (update?, nil):
+            return update
+        case let (nil, snapshot?):
+            return snapshot
+        case (nil, nil):
+            return nil
+        }
     }
 
-    var lastSyncText: String? {
-        guard let date = snapshot?.fetchedAt else { return nil }
-        return date.formatted(date: .abbreviated, time: .shortened)
+    /// 有新版本时用于提示的版本号（不带 `v`）。
+    var availableVersionText: String? {
+        guard let tag = newestKnownTag, installedVersion.isOlder(than: tag) else { return nil }
+        var text = tag
+        if text.hasPrefix("v") || text.hasPrefix("V") { text.removeFirst() }
+        return text.isEmpty ? nil : text
     }
+
+    /// 本机版本是否落后于已知的最新发布。
+    var updateAvailable: Bool { availableVersionText != nil }
 
     /// 有内容、但最近一次刷新失败了——此时页面是「缓存 + 提示」，不是空白。
     var isShowingStaleContent: Bool {
@@ -68,6 +86,9 @@ final class AboutViewModel: ObservableObject {
         guard !didStartInitialLoad else { return }
         didStartInitialLoad = true
 
+        if latestUpdate == nil {
+            latestUpdate = await service.cachedLatestRelease()
+        }
         if snapshot == nil {
             snapshot = await service.cachedSnapshot()
         }
@@ -81,7 +102,7 @@ final class AboutViewModel: ObservableObject {
         await reload(forceRefresh: false)
     }
 
-    /// 用户主动刷新（下拉、点同步行）。
+    /// 用户主动刷新（下拉）。
     func refresh() async {
         await reload(forceRefresh: true)
     }
@@ -102,20 +123,17 @@ final class AboutViewModel: ObservableObject {
         }
     }
 
-    /// 检查更新。与普通刷新共用同一条请求管线，避免重复打接口。
+    /// 检查更新。只走非 API 通道（Atom → 302 → API 兜底），不拉整份快照；
+    /// 冷却时间内的重复点击直接复用上次结果（见 `GitHubAboutService.updateCheckCooldown`）。
     func checkForUpdate() async -> UpdateCheckOutcome {
         do {
-            let fresh = try await performLoad(forceRefresh: true)
-            snapshot = fresh
-            error = nil
+            let latest = try await service.latestRelease()
+            latestUpdate = latest
 
-            guard let release = fresh.latestRelease else {
-                return .upToDate(latest: installedVersion.display)
+            if installedVersion.isOlder(than: latest.tagName) {
+                return .updateAvailable(latest)
             }
-            if installedVersion.isOlder(than: release.tagName) {
-                return .updateAvailable(release)
-            }
-            return .upToDate(latest: release.displayVersion)
+            return .upToDate(latest: latest.displayVersion)
         } catch {
             return .failed(GitHubAboutError.map(error).errorDescription ?? "未知错误")
         }

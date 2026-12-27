@@ -6,12 +6,16 @@
 //
 //  「关于与帮助」。
 //
-//  这一页的每一个事实都来自 GitHub 仓库（https://github.com/piedness/Mini-Read-6）：
-//  版本号看 tag、更新日志看 release、许可证看 LICENSE、依赖看 Package.resolved。
-//  代码里不写死任何会过期的内容，仓库改了这里就跟着改。
+//  页面只回答三件事：这是什么 App（图标、名称、版本）、有什么版本变化（检查更新 / 更新日志）、
+//  去哪反馈与查看开源许可（开源许可、反馈与建议、GitHub 仓库）。
+//  版本号与更新日志来自 GitHub 仓库（https://github.com/piedness/Mini-Read-6）：
+//  版本号看 tag、更新日志看 release（Atom 订阅源为主，API 仅兜底）；
+//  许可证与第三方组件清单是静态的，见 `开源许可.swift` 的 `AppLicenseCatalog`。
 //
 //  数据的取用顺序是「缓存 → 网络」：打开页面先用上次同步的结果铺满，
 //  再在后台对齐，所以弱网下也不会看到空白或长时间的转圈。
+//  同步细节（上次同步时间、数据来源）不展示；只有失败时才在「关于」下方补一行
+//  「重试」并说明原因，保证失败可恢复，又不把内部状态摊给用户。
 //
 
 import SwiftUI
@@ -26,9 +30,11 @@ struct AboutView: View {
     var body: some View {
         List {
             headerSection
-            applicationSection
+            aboutSection
+            if model.error != nil {
+                retrySection
+            }
             supportSection
-            syncSection
         }
         .listStyle(.insetGrouped)
         .modifier(CustomListModifier(title: "关于与帮助"))
@@ -41,32 +47,24 @@ struct AboutView: View {
 
     // MARK: - 头部
 
+    /// 图标、应用名、版本号只在这里出现一次，正文里不再重复。
     private var headerSection: some View {
         Section {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 AppIconBadge()
 
-                VStack(spacing: 3) {
+                VStack(spacing: 4) {
                     Text(appName)
-                        .font(.system(.title2, design: .serif).weight(.semibold))
+                        .font(.title2.weight(.semibold))
                         .foregroundStyle(.primary)
 
                     Text("版本 \(model.installedVersion.display)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-
-                if let tagline {
-                    Text(tagline)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 16)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .accessibilityElement(children: .combine)
@@ -74,40 +72,10 @@ struct AboutView: View {
         }
     }
 
-    // MARK: - 应用信息
+    // MARK: - 关于
 
-    private var applicationSection: some View {
+    private var aboutSection: some View {
         Section {
-            AboutValueRow(title: "当前版本", value: model.installedVersion.display)
-
-            if let release = model.latestRelease {
-                NavigationLink {
-                    ReleaseDetailView(release: release)
-                } label: {
-                    AboutValueRow(
-                        title: "最新发布",
-                        subtitle: release.dateText,
-                        value: release.displayVersion,
-                        badge: model.updateAvailable ? "可更新" : nil
-                    )
-                }
-            }
-
-            NavigationLink {
-                ChangelogView(model: model)
-            } label: {
-                AboutValueRow(
-                    title: "更新日志",
-                    value: model.releaseCount > 0 ? "\(model.releaseCount) 个版本" : nil
-                )
-            }
-
-            NavigationLink {
-                LicensesView()
-            } label: {
-                AboutValueRow(title: "开源许可", value: licenseBadge)
-            }
-
             Button {
                 Task { await checkForUpdate() }
             } label: {
@@ -118,7 +86,7 @@ struct AboutView: View {
                     if isCheckingUpdate {
                         ProgressView()
                             .controlSize(.small)
-                    } else if model.updateAvailable, let version = model.latestRelease?.displayVersion {
+                    } else if let version = model.availableVersionText {
                         Text("可更新至 \(version)")
                             .font(.footnote)
                             .foregroundStyle(Color.accentColor)
@@ -127,8 +95,44 @@ struct AboutView: View {
             }
             .disabled(isCheckingUpdate)
             .accessibilityHint("与 GitHub 上的最新发布比较版本号")
+
+            NavigationLink {
+                ChangelogView(model: model)
+            } label: {
+                Text("更新日志")
+            }
+
+            NavigationLink {
+                LicensesView()
+            } label: {
+                AboutValueRow(title: "开源许可", value: licenseBadge)
+            }
         } header: {
-            Text("应用信息")
+            Text("关于")
+        }
+    }
+
+    // MARK: - 同步失败（仅失败时出现）
+
+    /// 正常状态下不展示任何同步细节；拉取失败时才补一行「重试」并说明原因。
+    private var retrySection: some View {
+        Section {
+            Button {
+                Task { await model.refresh() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("重试")
+                    Spacer(minLength: 8)
+                    if model.isRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(model.isRefreshing)
+            .accessibilityHint("重新从 GitHub 同步")
+        } footer: {
+            Text(syncErrorText)
         }
     }
 
@@ -143,57 +147,10 @@ struct AboutView: View {
 
             AboutExternalLinkRow(
                 title: "GitHub 仓库",
-                destination: GitHubAboutEndpoint.webRepository,
-                subtitle: lastPushText,
-                value: starCountText
+                destination: GitHubAboutEndpoint.webRepository
             )
         } header: {
             Text("帮助与支持")
-        }
-    }
-
-    // MARK: - 同步状态
-
-    private var syncSection: some View {
-        Section {
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: statusIcon)
-                        .font(.body)
-                        .foregroundStyle(statusTint)
-                        .frame(width: 22)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(statusTitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if let statusDetail {
-                            Text(statusDetail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if model.isRefreshing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .disabled(model.isRefreshing)
-            .accessibilityHint("重新从 GitHub 同步")
         }
     }
 
@@ -203,67 +160,17 @@ struct AboutView: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Mini Read"
     }
 
-    /// 仓库简介。GitHub 上的写法是「Mini Read 6 ： 一款……」，标题下面再出现一遍
-    /// 应用名很啰嗦，所以把冒号前那截应用名去掉，只留真正的描述。
-    private var tagline: String? {
-        guard var text = model.snapshot?.repo.description?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            !text.isEmpty
-        else { return nil }
-
-        if let separator = text.range(of: "：") ?? text.range(of: ":") {
-            let head = text[text.startIndex..<separator.lowerBound].lowercased()
-            if head.contains("mini read") {
-                text = String(text[separator.upperBound...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return text.isEmpty ? nil : text
-    }
-
     private var licenseBadge: String? {
-        guard let license = model.snapshot?.repo.license else { return nil }
-        return license.spdxId ?? license.name
+        AppLicenseCatalog.app.license
     }
 
-    private var starCountText: String? {
-        guard let count = model.snapshot?.repo.stargazersCount else { return nil }
-        return "\(count) 星标"
-    }
-
-    /// 仓库最近一次推送的时间。它比「星标数」更能说明这个项目还在往前走。
-    private var lastPushText: String? {
-        guard let date = model.snapshot?.repo.pushedAt else { return nil }
-        return "最近更新 \(date.formatted(date: .abbreviated, time: .omitted))"
-    }
-
-    private var statusIcon: String {
-        if model.error != nil { return "exclamationmark.icloud" }
-        return model.snapshot == nil ? "icloud.slash" : "checkmark.icloud"
-    }
-
-    private var statusTint: Color {
-        model.error != nil ? .orange : .secondary
-    }
-
-    private var statusTitle: String {
-        if model.isRefreshing, model.snapshot == nil {
-            return "正在从 GitHub 同步…"
+    private var syncErrorText: String {
+        guard let error = model.error else { return "" }
+        let description = error.errorDescription ?? "未知错误"
+        if model.isShowingStaleContent {
+            return "未能从 GitHub 更新：\(description)。当前显示的是上次同步的内容。"
         }
-        if model.error != nil {
-            return model.isShowingStaleContent ? "同步失败，显示的是缓存内容" : "同步失败"
-        }
-        return model.snapshot == nil ? "尚未同步" : "数据来自 GitHub"
-    }
-
-    private var statusDetail: String? {
-        if let error = model.error {
-            return [error.errorDescription, error.recoverySuggestion]
-                .compactMap { $0 }
-                .joined(separator: "。")
-        }
-        guard let last = model.lastSyncText else { return nil }
-        return "上次同步 \(last)"
+        return "未能从 GitHub 获取：\(description)。"
     }
 
     // MARK: - 检查更新
@@ -321,13 +228,13 @@ struct AboutView: View {
 
 private enum UpdatePrompt: Identifiable {
     case upToDate(String)
-    case available(GitHubRelease)
+    case available(LatestReleaseInfo)
     case failed(String)
 
     var id: String {
         switch self {
         case .upToDate(let latest): return "up-to-date-\(latest)"
-        case .available(let release): return "available-\(release.id)"
+        case .available(let release): return "available-\(release.tagName)"
         case .failed(let message): return "failed-\(message)"
         }
     }
@@ -335,13 +242,11 @@ private enum UpdatePrompt: Identifiable {
 
 // MARK: - 通用行
 
-/// 「标题（副标题） —— 值」的只读行。与 `InfoRow` 的区别是多了副标题与徽标，
-/// 用来承载「最新发布 2026年11月23日 1.0.6 可更新」这类信息。
+/// 「标题（副标题） —— 值」的只读行。用于「开源许可」及其子页。
 struct AboutValueRow: View {
     let title: String
     var subtitle: String? = nil
     var value: String? = nil
-    var badge: String? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -358,15 +263,6 @@ struct AboutValueRow: View {
 
             Spacer(minLength: 8)
 
-            if let badge {
-                Text(badge)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-            }
-
             if let value {
                 Text(value)
                     .foregroundStyle(.secondary)
@@ -380,37 +276,31 @@ struct AboutValueRow: View {
 
 /// 打开外部网页的行。统一用「右上箭头」表示会离开 App，
 /// 比把文字染成蓝色更安静，也和列表里的其它行同一套排版。
+/// `detail` 是箭头前的辅助说明（如许可证与版本号「MIT · 6.1.0」）。
 struct AboutExternalLinkRow: View {
     let title: String
+    var detail: String? = nil
     let destination: URL
-    var subtitle: String? = nil
-    var value: String? = nil
 
     var body: some View {
         Link(destination: destination) {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .foregroundStyle(.primary)
-
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(title)
+                    .foregroundStyle(.primary)
 
                 Spacer(minLength: 8)
 
-                if let value {
-                    Text(value)
+                if let detail {
+                    Text(detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
                 Image(systemName: "arrow.up.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
