@@ -12,6 +12,39 @@
 
 ![Release](https://img.shields.io/github/v/release/piedness/Mini-Read-6)
 
+## 安装方式
+
+> 系统要求：iOS / iPadOS 18.6 及以上（含 iOS 26；iOS 27 兼容性以各工具官方说明为准）。本项目**未上架 App Store**，Release 只提供未签名的 `Mini-Read.ipa`，需由用户自行签名安装。
+
+### 支持情况总览
+
+| 方式                          | 需要电脑             | 签名 / 有效期                     | 当前状态（2027-01）                   |
+| --------------------------- | ---------------- | ---------------------------- | ------------------------------- |
+| App Store / TestFlight      | —                | 官方分发                         | 不支持（未上架，无 TestFlight）           |
+| Xcode 自己编译                  | 需要 Mac           | 自己的 Apple ID：免费 7 天 / 付费 1 年 | 可用（Xcode 26，macOS 15.6+）        |
+| AltStore Classic            | 需要（AltServer 常驻） | 自己的 Apple ID：7 天，自动刷新        | 可用（确认支持到 iOS 26）                |
+| SideStore                   | 仅首次安装            | 自己的 Apple ID：7 天，设备上刷新       | 可用（需配对文件 + LocalDevVPN）         |
+| Sideloadly                  | 需要（一次性）          | 自己的 Apple ID：7 天 / 付费 1 年    | 可用（官方称支持 iOS 7–27+）             |
+| 爱思助手等                       | 需要（电脑）           | 自己的 Apple ID 或证书             | 可用                              |
+| Scarlet / ESign 等           | 不需要              | 共享企业证书，随时可能被吊销               | 可用但不稳定、有风险                      |
+| TrollStore（巨魔）              | 不需要              | 漏洞永久签名                       | **当前不可用**（仅支持到 iOS 17.0）        |
+| LiveContainer               | 取决于宿主            | 复用宿主证书                       | 可用（需先装 AltStore / SideStore 宿主） |
+| 越狱商店（Sileo / Zebra / Cydia） | 取决于越狱方式          | —                            | 不适用（iOS 18.6+ 无公开越狱）            |
+
+### （建议方式）TrollStore（巨魔）
+
+- 利用 CoreTrust 漏洞实现永久签名（不过期、无 3 App 限制），但正式支持仅限 **iOS 14.0 beta 2–16.6.1、16.7 RC 与 17.0**；iOS 17.0.1 及以上（含 iOS 18 / 26）没有可用版本。
+- 2026-12-30 有联合开发者在 iOS 26 上演示运行巨魔，但尚未发布，也不覆盖 iOS 18.6。**本 App 最低要求 iOS 18.6，因此当前无法用巨魔安装**；若日后发布支持 iOS 26+ 的正式版，可直接把 `Mini-Read.ipa` 导入巨魔安装。
+
+### 选择建议
+
+- 有 Mac、想完全可控：Xcode 自己编译。
+- 有电脑、想长期自动续签：AltStore Classic；偶尔安装可用 Sideloadly。
+- 不想长期开电脑：SideStore（首次需电脑）或 LiveContainer + SideStore。
+- 只装这一个 App：Sideloadly / 爱思助手 + 小号 Apple ID。
+- 不建议：第三方共享证书（随时失效）、任何收费「巨魔安装」服务。
+- 使用同一 Apple ID 刷新 / 重签不会丢失书库与阅读数据；更换 Apple ID 或卸载 App 会清空数据。
+
 ## 项目简介与目标
 
 - **定位**：纯本地、无账号的 EPUB 阅读器，优先为 iPad mini 的单手握持与双页阅读优化，同时适配 iPhone 与 iPad。
@@ -137,7 +170,7 @@
 - **仅本地 EPUB**：支持 EPUB 2（NCX）与 EPUB 3（nav）；不支持 DRM / 加密书籍（导入时明确拒绝并说明原因）、PDF、MOBI / AZW3；无账号、云同步与在线书源
 - **翻页约束**：iPad 双页固定使用仿真卷曲（`.pageCurl`）；其余设备开启「降低动态效果」时强制连续滑动；连续滑动是跟手拖动 + 分页吸附，并非 Apple Books 的离散整页滑入
 - **网络能力有限**：唯一出网是「关于」页访问 GitHub 公开信息；未登录 REST API 限额 60 次/小时（同出口 IP 共享），现已以 Atom / 302 为主降低依赖
-- **分发方式**：仓库仅提供未签名 IPA，真机安装需用 AltStore / Sideloadly 自签名（免费 Apple ID 约 7 天有效期）；构建依赖 Xcode 26（`.icon` 图标与 iOS 26 SDK）
+- **分发方式**：未上架 App Store，仅提供未签名 IPA，需自行签名安装（详见[安装方式](#安装方式)）；构建依赖 Xcode 26（`.icon` 图标与 iOS 26 SDK）
 - **数据仅在本机**：无跨设备同步；卸载或清除 App 数据会丢失书库、进度与统计
 
 ### 待办
@@ -155,6 +188,7 @@
 - 关于页数据：GitHub `releases.atom`（SWXMLHash 解析）+ `/releases/latest` 302 + REST API 兜底，`HTMLMarkdown` 转换发布说明
 - 最低 iOS 18.6，Xcode 26 构建（使用 iOS 26 SDK 的 Liquid Glass 与 Icon Composer 图标）；Swift 5，默认 MainActor 隔离
 - SPM 依赖：ZipArchive 2.6.0、SWXMLHash 8.1.1、Kanna 6.1.0
+
 
 ## 项目结构
 
@@ -181,7 +215,7 @@ Mini Read/
 
 - 环境：macOS + Xcode 26（需支持 `.icon` 图标与 iOS 26 SDK），最低部署目标 iOS 18.6
 - 用 Xcode 打开 `Mini Read/Mini Read.xcodeproj`，选择 `Mini Read` scheme 与运行设备（模拟器 / 真机）
-- 真机运行需在 Signing & Capabilities 中选择自己的 Team；首次打开会自动解析 SwiftPM 依赖
+- 真机运行需在 Signing & Capabilities 把 Team 改为自己的（工程内预置的是作者 Team）；首次打开会自动解析 SwiftPM 依赖
 
 ```bash
 xcodebuild -project "Mini Read/Mini Read.xcodeproj" \
@@ -194,7 +228,7 @@ xcodebuild -project "Mini Read/Mini Read.xcodeproj" \
 ## 发布流程
 
 - 推送 `vX.Y.Z` 格式的 tag 会触发 `.github/workflows/main.yml`：在 `macos-26` 运行器上选用 Xcode 26，构建 Release 未签名包并打包 `Mini-Read.ipa` 与 `INSTALL.txt`，发布到 GitHub Release
-- 安装：使用 AltStore 或 Sideloadly 以自己的 Apple ID 签名（免费账号签名有效期约 7 天）
+- 安装：产物为未签名 IPA，用户侧安装方式见[安装方式](#安装方式)
 
 ## 开源许可
 
